@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 
 Write-Host "Publishing standalone BitSync.exe (no terminal window)..." -ForegroundColor Cyan
-dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o "$PSScriptRoot\dist"
+dotnet publish "$PSScriptRoot\BitSync.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o "$PSScriptRoot\dist"
 
 $exePath = Join-Path $PSScriptRoot "dist\BitSync.exe"
 if (Test-Path $exePath) {

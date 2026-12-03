@@ -4,17 +4,30 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
-    <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>BitSync</AssemblyName>
-    <RootNamespace>AppleMusicAudioSwitcher</RootNamespace>
+    <RootNamespace>BitSync</RootNamespace>
     <ApplicationIcon>Assets\BitSync.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="BitSync.Core\**" />
+    <Compile Remove="BitSync.Tests\**" />
+    <EmbeddedResource Remove="BitSync.Core\**" />
+    <EmbeddedResource Remove="BitSync.Tests\**" />
+    <None Remove="BitSync.Core\**" />
+    <None Remove="BitSync.Tests\**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Assets\BitSync.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0" />
+    <ProjectReference Include="BitSync.Core\BitSync.Core.csproj" />
   </ItemGroup>
 
 </Project>

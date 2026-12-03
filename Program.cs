@@ -1,13 +1,13 @@
 using System;
 using System.Threading;
 using System.Windows.Forms;
-using AppleMusicAudioSwitcher.Tray;
+using BitSync.Tray;
 
-namespace AppleMusicAudioSwitcher;
+namespace BitSync;
 
 internal static class Program
 {
-    private const string MutexName = @"Local\AppleMusicAudioSwitcher_SingleInstance";
+    private const string MutexName = @"Local\BitSync_SingleInstance";
 
     [STAThread]
     private static void Main()
