@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace AppleMusicAudioSwitcher.Tray;
+namespace BitSync.Tray;
 
 public sealed record ThemePalette(
     bool IsDark,
@@ -129,6 +129,9 @@ public sealed class ThemedMenuRenderer : ToolStripProfessionalRenderer
     protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
     {
         var g = e.Graphics;
+        if (e.AffectedBounds.Width <= 0 || e.AffectedBounds.Height <= 0)
+            return;
+
         using var bgBrush = new LinearGradientBrush(
             e.AffectedBounds,
             _palette.SurfaceElevated,
@@ -172,6 +175,12 @@ public sealed class ThemedMenuRenderer : ToolStripProfessionalRenderer
     {
         e.TextColor = e.Item.Enabled ? _palette.TextPrimary : _palette.TextDisabled;
         base.OnRenderItemText(e);
+    }
+
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+    {
+        e.ArrowColor = e.Item?.Enabled == false ? _palette.TextDisabled : _palette.TextSecondary;
+        base.OnRenderArrow(e);
     }
 
     protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
