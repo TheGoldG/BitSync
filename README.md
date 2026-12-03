@@ -1,15 +1,34 @@
 # BitSync
 
+[![Latest Release](https://img.shields.io/github/v/release/TheGoldG/BitSync?label=Download&color=2ea44f)](https://github.com/TheGoldG/BitSync/releases/latest)
 [![Build & Test](https://github.com/TheGoldG/BitSync/actions/workflows/build.yml/badge.svg)](https://github.com/TheGoldG/BitSync/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#requirements)
-[![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4.svg)](https://dotnet.microsoft.com/download/dotnet/8.0)
 
 **Automatic sample-rate and bit-depth switching for Apple Music on Windows.**
 
 Apple Music for Windows streams Lossless and Hi-Res Lossless audio (up to `24-bit / 192 kHz`), but plays through Windows Shared Mode instead of WASAPI Exclusive Mode—meaning Windows resamples everything to your playback device's fixed format unless you manually change it in Sound Settings for every track.
 
 **BitSync** runs quietly in your system tray, detects the active track's format from Apple Music, and switches your Windows playback device automatically.
+
+---
+
+## Download & Quick Start
+
+No Git, no .NET runtime, and no installation required:
+
+1. Download **`BitSync.exe`** from the **[Latest Release](https://github.com/TheGoldG/BitSync/releases/latest)**.
+2. Double-click `BitSync.exe` to launch it in your Windows system tray.
+   - *Note: Because `BitSync.exe` is an unsigned open-source app, Windows SmartScreen may show a warning on first launch—click **More info → Run anyway**.*
+3. Open **Apple Music** with **Lossless / Hi-Res Lossless** enabled (*Settings → Playback*) and play a track.
+4. *(Optional)* Right-click the BitSync tray icon and enable **Start with Windows** so it launches automatically when you sign in.
+
+---
+
+## Requirements
+
+- **Windows 10** (build 19041+) or **Windows 11**
+- **Apple Music for Windows** (Microsoft Store) with **Lossless / Hi-Res Lossless** enabled in *Settings → Playback*
 
 ---
 
@@ -22,62 +41,9 @@ Apple Music for Windows streams Lossless and Hi-Res Lossless audio (up to `24-bi
 - **Target Output Device Filter:** Switch whichever device is the Windows default, or lock BitSync to a specific DAC so Bluetooth headsets and monitor speakers are left untouched.
 - **Restore Format on Idle / Exit:** Optionally revert your device to a baseline format (e.g. `24-bit / 48 kHz`) after a 5-second pause grace period or when exiting BitSync.
 - **Manual Quick-Switch Presets:** Switch your default output directly to `44.1`–`192 kHz` from the tray menu.
-- **Fast Native COM UI Automation + Disk Cache:** Uses `UIAutomationCore` (`Interop.UIAutomationClient`) with batched `CacheRequest` queries scoped to Apple Music's transport bar (no WPF runtime overhead) and caches exact track formats to disk for instant repeat switching.
+- **Fast Native COM UI Automation + Disk Cache:** Uses `UIAutomationCore` (`Interop.UIAutomationClient`) with batched `CacheRequest` queries scoped to Apple Music's transport bar and caches exact track formats to disk for instant repeat switching.
 - **Dolby Atmos & AAC Recognition:** Recognizes non-lossless badges cleanly instead of repeatedly retrying UI scans.
 - **Themed Tray UI & DPI-Aware Toast:** Adapts to Windows Dark/Light mode with a sleek two-line format + track toast popup, **Start with Windows** toggle, and an activity log window with Copy/Clear controls.
-
----
-
-## Requirements
-
-- **Windows 10** (build 19041+) or **Windows 11**
-- **Apple Music for Windows** (Microsoft Store) with **Lossless / Hi-Res Lossless** enabled in *Settings → Playback*
-- **[.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)** *(only required if building from source)*
-
----
-
-## Installation & Usage
-
-### Option 1: Download Pre-Built `BitSync.exe`
-1. Download `BitSync.exe` from the [Releases](https://github.com/TheGoldG/BitSync/releases) page (or from the latest [GitHub Actions](https://github.com/TheGoldG/BitSync/actions/workflows/build.yml) workflow artifact).
-2. Run `BitSync.exe` — it starts directly in the Windows system tray (no terminal window, no .NET runtime required).
-3. Right-click the tray icon and enable **Start with Windows** if you want it to launch automatically at login.
-
-### Option 2: Build & Run from Source
-
-```powershell
-git clone https://github.com/TheGoldG/BitSync.git
-cd BitSync
-
-# Build & run unit tests
-dotnet build BitSync.sln -c Release
-dotnet test BitSync.Tests/BitSync.Tests.csproj -c Release
-
-# Run directly
-dotnet run --project BitSync.csproj -c Release
-```
-
-### Publish a Standalone Single-File `.exe`
-
-Run the included PowerShell script to build `dist\BitSync.exe` and create a Desktop shortcut:
-
-```powershell
-.\build-exe.ps1
-```
-
-Or publish manually:
-
-```powershell
-dotnet publish BitSync.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o dist
-```
-
----
-
-## How It Works
-
-1. **Track Detection (SMTC):** Subscribes to `GlobalSystemMediaTransportControlsSessionManager` for Apple Music track and playback state changes.
-2. **Format Detection (Native COM UIA + Cache):** Checks `%AppData%\BitSync\track-cache.json` first for instant switching. On uncached tracks, waits briefly for Apple Music's badge to settle, then runs a batched `IUIAutomationCacheRequest` scan scoped to the top transport bar (and optionally invokes/dismisses the Lossless badge flyout if the `kHz` value is hidden behind it).
-3. **Core Audio Switching:** Applies the target `WAVEFORMATEXTENSIBLE` format via `IPolicyConfig::SetDeviceFormat`, stepping down by integer multiples if the DAC rejects a higher rate.
 
 ---
 
@@ -101,6 +67,14 @@ dotnet publish BitSync.csproj -c Release -r win-x64 --self-contained true -p:Pub
 
 ---
 
+## Troubleshooting
+
+- **Track format isn't detected:** Make sure Apple Music isn't minimized to the system tray (Windows UI Automation cannot read a hidden window's controls) and that **Inspect Lossless Badge Flyout** is enabled in the tray menu.
+- **Wrong format cached for a track:** Click **Re-detect Current Track** in the tray menu to clear that track's cache entry and re-scan.
+- **DAC doesn't switch to 192 kHz / 176.4 kHz:** Keep **Smart Sample-Rate Fallback** enabled so BitSync automatically falls back to `96 kHz` / `88.2 kHz` or `48 kHz` / `44.1 kHz`. Check **View Activity Log** to see the exact Core Audio result.
+
+---
+
 ## Configuration & Cache Files
 
 Settings and cached track formats are stored atomically in:
@@ -112,7 +86,30 @@ Settings and cached track formats are stored atomically in:
 
 ---
 
-## Project Structure
+<details>
+<summary><strong>For Developers: Building from Source & Project Structure</strong></summary>
+
+### Prerequisites
+- [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) on Windows 10/11
+
+### Build, Test & Publish
+
+```powershell
+git clone https://github.com/TheGoldG/BitSync.git
+cd BitSync
+
+dotnet build BitSync.sln -c Release
+dotnet test BitSync.Tests/BitSync.Tests.csproj -c Release
+dotnet run --project BitSync.csproj -c Release
+```
+
+To build a standalone single-file `dist\BitSync.exe` and create a Desktop shortcut:
+
+```powershell
+.\build-exe.ps1
+```
+
+### Project Structure
 
 ```text
 BitSync/
@@ -136,13 +133,7 @@ BitSync/
 └── build-exe.ps1                 # Single-file publish + Desktop shortcut script
 ```
 
----
-
-## Troubleshooting
-
-- **Track format isn't detected:** Make sure Apple Music isn't minimized to the system tray (Windows UI Automation cannot read a hidden window's controls) and that **Inspect Lossless Badge Flyout** is enabled in the tray menu.
-- **Wrong format cached for a track:** Click **Re-detect Current Track** in the tray menu to clear that track's cache entry and re-scan.
-- **DAC doesn't switch to 192 kHz / 176.4 kHz:** Keep **Smart Sample-Rate Fallback** enabled so BitSync automatically falls back to `96 kHz` / `88.2 kHz` or `48 kHz` / `44.1 kHz`. Check **View Activity Log** to see the exact Core Audio result.
+</details>
 
 ---
 
