@@ -1,14 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using BitSync.Core;
 
-namespace AppleMusicAudioSwitcher.Audio;
-
-public readonly record struct AudioFormat(int BitDepth, int SampleRate, int Channels)
-{
-    public override string ToString() => $"{BitDepth}-bit / {SampleRate / 1000.0:0.##} kHz";
-}
-
-public sealed record AudioDeviceInfo(string Id, string FriendlyName, AudioFormat CurrentFormat);
+namespace BitSync.Audio;
 
 internal enum EDataFlow
 {
@@ -74,12 +69,45 @@ internal class MMDeviceEnumeratorComObject
 }
 
 [ComImport]
+[Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMMDeviceCollection
+{
+    [PreserveSig]
+    int GetCount(out uint pcDevices);
+
+    [PreserveSig]
+    int Item(uint nDevice, out IMMDevice ppDevice);
+}
+
+[ComImport]
+[Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMMNotificationClient
+{
+    [PreserveSig]
+    int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId, uint dwNewState);
+
+    [PreserveSig]
+    int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId);
+
+    [PreserveSig]
+    int OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId);
+
+    [PreserveSig]
+    int OnDefaultDeviceChanged(EDataFlow flow, ERole role, [MarshalAs(UnmanagedType.LPWStr)] string? pwstrDefaultDeviceId);
+
+    [PreserveSig]
+    int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId, PROPERTYKEY key);
+}
+
+[ComImport]
 [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IMMDeviceEnumerator
 {
     [PreserveSig]
-    int EnumAudioEndpoints(EDataFlow dataFlow, uint dwStateMask, out IntPtr ppDevices);
+    int EnumAudioEndpoints(EDataFlow dataFlow, uint dwStateMask, out IMMDeviceCollection ppDevices);
 
     [PreserveSig]
     int GetDefaultAudioEndpoint(EDataFlow dataFlow, ERole role, out IMMDevice ppEndpoint);
@@ -88,10 +116,10 @@ internal interface IMMDeviceEnumerator
     int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string pwstrId, out IMMDevice ppDevice);
 
     [PreserveSig]
-    int RegisterEndpointNotificationCallback(IntPtr pClient);
+    int RegisterEndpointNotificationCallback(IMMNotificationClient pClient);
 
     [PreserveSig]
-    int UnregisterEndpointNotificationCallback(IntPtr pClient);
+    int UnregisterEndpointNotificationCallback(IMMNotificationClient pClient);
 }
 
 [ComImport]
@@ -181,11 +209,85 @@ internal interface IPolicyConfig
     int SetEndpointVisibility([MarshalAs(UnmanagedType.LPWStr)] string pszDeviceName, int bVisible);
 }
 
+/// <summary>
+/// Listens for Windows Core Audio endpoint changes (e.g., plugging in a USB DAC or switching
+/// the default playback device in Windows).
+/// </summary>
+public sealed class AudioEndpointWatcher : IMMNotificationClient, IDisposable
+{
+    private IMMDeviceEnumerator? _enumerator;
+    private bool _disposed;
+
+    public event Action<string?>? DefaultPlaybackDeviceChanged;
+    public event Action? DevicesChanged;
+
+    public void Start()
+    {
+        if (_enumerator is not null)
+            return;
+
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+        int hr = enumerator.RegisterEndpointNotificationCallback(this);
+        if (hr == 0)
+        {
+            _enumerator = enumerator;
+        }
+        else
+        {
+            Marshal.ReleaseComObject(enumerator);
+        }
+    }
+
+    int IMMNotificationClient.OnDeviceStateChanged(string pwstrDeviceId, uint dwNewState)
+    {
+        DevicesChanged?.Invoke();
+        return 0;
+    }
+
+    int IMMNotificationClient.OnDeviceAdded(string pwstrDeviceId)
+    {
+        DevicesChanged?.Invoke();
+        return 0;
+    }
+
+    int IMMNotificationClient.OnDeviceRemoved(string pwstrDeviceId)
+    {
+        DevicesChanged?.Invoke();
+        return 0;
+    }
+
+    int IMMNotificationClient.OnDefaultDeviceChanged(EDataFlow flow, ERole role, string? pwstrDefaultDeviceId)
+    {
+        if (flow == EDataFlow.eRender && role == ERole.eMultimedia)
+        {
+            DefaultPlaybackDeviceChanged?.Invoke(pwstrDefaultDeviceId);
+        }
+        return 0;
+    }
+
+    int IMMNotificationClient.OnPropertyValueChanged(string pwstrDeviceId, PROPERTYKEY key) => 0;
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+
+        if (_enumerator is not null)
+        {
+            try { _enumerator.UnregisterEndpointNotificationCallback(this); } catch { /* ignore */ }
+            try { Marshal.ReleaseComObject(_enumerator); } catch { /* ignore */ }
+            _enumerator = null;
+        }
+    }
+}
+
 public sealed class AudioDeviceManager
 {
     private const ushort WAVE_FORMAT_PCM = 1;
     private const ushort WAVE_FORMAT_EXTENSIBLE = 0xFFFE;
     private const uint STGM_READ = 0x00000000;
+    private const uint DEVICE_STATE_ACTIVE = 0x00000001;
     private static readonly Guid KSDATAFORMAT_SUBTYPE_PCM = new("00000001-0000-0010-8000-00aa00389b71");
 
     private static readonly PROPERTYKEY PKEY_Device_FriendlyName = new()
@@ -200,23 +302,63 @@ public sealed class AudioDeviceManager
     public AudioDeviceInfo? GetDefaultPlaybackDeviceInfo()
     {
         var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
-        int hr = enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia, out IMMDevice device);
-        if (hr != 0 || device is null)
-            return null;
-
+        IMMDevice? device = null;
         try
         {
-            hr = device.GetId(out string deviceId);
-            if (hr != 0 || string.IsNullOrEmpty(deviceId))
+            int hr = enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia, out device);
+            if (hr != 0 || device is null)
                 return null;
 
-            string friendlyName = GetFriendlyName(device) ?? "Default Playback Device";
-            AudioFormat currentFormat = GetDeviceFormat(deviceId);
-            return new AudioDeviceInfo(deviceId, friendlyName, currentFormat);
+            return ReadDeviceInfo(device);
         }
         finally
         {
-            Marshal.ReleaseComObject(device);
+            if (device is not null)
+                Marshal.ReleaseComObject(device);
+            Marshal.ReleaseComObject(enumerator);
+        }
+    }
+
+    public IReadOnlyList<AudioDeviceInfo> GetActivePlaybackDevices()
+    {
+        var results = new List<AudioDeviceInfo>();
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+        IMMDeviceCollection? collection = null;
+        try
+        {
+            int hr = enumerator.EnumAudioEndpoints(EDataFlow.eRender, DEVICE_STATE_ACTIVE, out collection);
+            if (hr != 0 || collection is null)
+                return results;
+
+            hr = collection.GetCount(out uint count);
+            if (hr != 0)
+                return results;
+
+            for (uint i = 0; i < count; i++)
+            {
+                IMMDevice? device = null;
+                try
+                {
+                    if (collection.Item(i, out device) == 0 && device is not null)
+                    {
+                        var info = ReadDeviceInfo(device);
+                        if (info is not null)
+                            results.Add(info);
+                    }
+                }
+                finally
+                {
+                    if (device is not null)
+                        Marshal.ReleaseComObject(device);
+                }
+            }
+
+            return results;
+        }
+        finally
+        {
+            if (collection is not null)
+                Marshal.ReleaseComObject(collection);
             Marshal.ReleaseComObject(enumerator);
         }
     }
@@ -251,23 +393,34 @@ public sealed class AudioDeviceManager
         }
     }
 
-    public bool TrySetDefaultDeviceFormat(int sampleRate, int bitDepth, bool switchBitDepth, out string message)
+    public SwitchResult SetDefaultDeviceFormat(
+        int sampleRate,
+        int bitDepth,
+        bool switchBitDepth,
+        string? allowedDeviceId = null,
+        bool enableSampleRateFallback = true)
     {
         var deviceInfo = GetDefaultPlaybackDeviceInfo();
         if (deviceInfo is null)
         {
-            message = "No default playback device found.";
-            return false;
+            return new SwitchResult(SwitchOutcome.Failed, null, "None", "No default playback device found.");
         }
 
-        int targetBitDepth = switchBitDepth ? bitDepth : (deviceInfo.CurrentFormat.BitDepth > 0 ? deviceInfo.CurrentFormat.BitDepth : bitDepth);
-
-        if (deviceInfo.CurrentFormat.SampleRate == sampleRate &&
-            deviceInfo.CurrentFormat.BitDepth == targetBitDepth)
+        if (!string.IsNullOrEmpty(allowedDeviceId) &&
+            !string.Equals(deviceInfo.Id, allowedDeviceId, StringComparison.OrdinalIgnoreCase))
         {
-            message = $"Already at {deviceInfo.CurrentFormat}.";
-            return true;
+            return new SwitchResult(
+                SwitchOutcome.SkippedDeviceNotAllowed,
+                deviceInfo.CurrentFormat,
+                deviceInfo.FriendlyName,
+                $"Skipped switching '{deviceInfo.FriendlyName}' (target device filter active).");
         }
+
+        int targetBitDepth = switchBitDepth
+            ? bitDepth
+            : (deviceInfo.CurrentFormat.BitDepth > 0 ? deviceInfo.CurrentFormat.BitDepth : bitDepth);
+
+        var candidateRates = SampleRateFallback.GetFallbackChain(sampleRate, enableSampleRateFallback);
 
         var policyConfig = (IPolicyConfig)new PolicyConfigClientComObject();
         IntPtr pCurrent = IntPtr.Zero;
@@ -277,8 +430,11 @@ public sealed class AudioDeviceManager
             int hr = policyConfig.GetDeviceFormat(deviceInfo.Id, 0, out pCurrent);
             if (hr != 0 || pCurrent == IntPtr.Zero)
             {
-                message = $"GetDeviceFormat failed (HRESULT 0x{hr:X8}).";
-                return false;
+                return new SwitchResult(
+                    SwitchOutcome.Failed,
+                    deviceInfo.CurrentFormat,
+                    deviceInfo.FriendlyName,
+                    $"GetDeviceFormat failed (HRESULT 0x{hr:X8}).");
             }
 
             WAVEFORMATEX baseWfx = Marshal.PtrToStructure<WAVEFORMATEX>(pCurrent);
@@ -292,30 +448,45 @@ public sealed class AudioDeviceManager
                     channelMask = currentExt.dwChannelMask;
             }
 
-            // First attempt: exact container size matching targetBitDepth (e.g. 16/16 or 24/24).
-            hr = ApplyExtensibleFormat(policyConfig, deviceInfo.Id, channels, channelMask, (uint)sampleRate, (ushort)targetBitDepth, (ushort)targetBitDepth);
+            int lastHr = 0;
 
-            // Some USB DAC drivers require a 32-bit container for 24-bit valid samples.
-            if (hr != 0 && targetBitDepth == 24)
+            foreach (int candidateRate in candidateRates)
             {
-                hr = ApplyExtensibleFormat(policyConfig, deviceInfo.Id, channels, channelMask, (uint)sampleRate, 32, 24);
+                if (deviceInfo.CurrentFormat.SampleRate == candidateRate &&
+                    deviceInfo.CurrentFormat.BitDepth == targetBitDepth)
+                {
+                    string alreadyMsg = candidateRate == sampleRate
+                        ? $"Already at {deviceInfo.CurrentFormat}."
+                        : $"Already at fallback {deviceInfo.CurrentFormat} (requested {sampleRate / 1000.0:0.##} kHz).";
+
+                    return new SwitchResult(
+                        SwitchOutcome.AlreadyAtFormat,
+                        deviceInfo.CurrentFormat,
+                        deviceInfo.FriendlyName,
+                        alreadyMsg);
+                }
+
+                lastHr = TryApplyFormatVariants(policyConfig, deviceInfo.Id, channels, channelMask, (uint)candidateRate, (ushort)targetBitDepth);
+                if (lastHr == 0)
+                {
+                    var updated = GetDeviceFormat(deviceInfo.Id);
+                    string switchedMsg = candidateRate == sampleRate
+                        ? $"Switched {deviceInfo.FriendlyName} to {updated}."
+                        : $"Switched {deviceInfo.FriendlyName} to {updated} (fallback from {sampleRate / 1000.0:0.##} kHz).";
+
+                    return new SwitchResult(
+                        SwitchOutcome.Switched,
+                        updated,
+                        deviceInfo.FriendlyName,
+                        switchedMsg);
+                }
             }
 
-            // Fallback: try standard WAVE_FORMAT_PCM for 16-bit.
-            if (hr != 0 && targetBitDepth == 16)
-            {
-                hr = ApplyPcmFormat(policyConfig, deviceInfo.Id, channels, (uint)sampleRate, 16);
-            }
-
-            if (hr == 0)
-            {
-                var updated = GetDeviceFormat(deviceInfo.Id);
-                message = $"Switched {deviceInfo.FriendlyName} to {updated}.";
-                return true;
-            }
-
-            message = $"SetDeviceFormat failed for {targetBitDepth}-bit/{sampleRate} Hz (HRESULT 0x{hr:X8}).";
-            return false;
+            return new SwitchResult(
+                SwitchOutcome.Failed,
+                deviceInfo.CurrentFormat,
+                deviceInfo.FriendlyName,
+                $"SetDeviceFormat failed for {targetBitDepth}-bit/{sampleRate} Hz (HRESULT 0x{lastHr:X8}).");
         }
         finally
         {
@@ -323,6 +494,43 @@ public sealed class AudioDeviceManager
                 Marshal.FreeCoTaskMem(pCurrent);
             Marshal.ReleaseComObject(policyConfig);
         }
+    }
+
+    private AudioDeviceInfo? ReadDeviceInfo(IMMDevice device)
+    {
+        int hr = device.GetId(out string deviceId);
+        if (hr != 0 || string.IsNullOrEmpty(deviceId))
+            return null;
+
+        string friendlyName = GetFriendlyName(device) ?? "Default Playback Device";
+        AudioFormat currentFormat = GetDeviceFormat(deviceId);
+        return new AudioDeviceInfo(deviceId, friendlyName, currentFormat);
+    }
+
+    private static int TryApplyFormatVariants(
+        IPolicyConfig policyConfig,
+        string deviceId,
+        ushort channels,
+        uint channelMask,
+        uint sampleRate,
+        ushort targetBitDepth)
+    {
+        // 1. Exact container size matching targetBitDepth (e.g. 16/16 or 24/24).
+        int hr = ApplyExtensibleFormat(policyConfig, deviceId, channels, channelMask, sampleRate, targetBitDepth, targetBitDepth);
+
+        // 2. Many USB DAC drivers require a 32-bit container for 24-bit valid samples.
+        if (hr != 0 && targetBitDepth == 24)
+        {
+            hr = ApplyExtensibleFormat(policyConfig, deviceId, channels, channelMask, sampleRate, 32, 24);
+        }
+
+        // 3. Fallback: standard WAVE_FORMAT_PCM for 16-bit.
+        if (hr != 0 && targetBitDepth == 16)
+        {
+            hr = ApplyPcmFormat(policyConfig, deviceId, channels, sampleRate, 16);
+        }
+
+        return hr;
     }
 
     private static int ApplyExtensibleFormat(

@@ -2,38 +2,39 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Automation;
+using BitSync.Core;
+using BitSync.Settings;
+using UIA = Interop.UIAutomationClient;
 
-namespace AppleMusicAudioSwitcher.Media;
+namespace BitSync.Media;
 
-public sealed record DetectedAudioFormat(int BitDepth, int SampleRate, string Source, bool IsExact);
-
-public sealed partial class AppleMusicUiaReader
+public sealed class AppleMusicUiaReader
 {
+    private const uint WM_KEYDOWN = 0x0100;
+    private const uint WM_KEYUP = 0x0101;
+    private const int VK_ESCAPE = 0x1B;
+    private const int TransportBarHeightPx = 150;
+
     private readonly ConcurrentDictionary<string, DetectedAudioFormat> _trackCache = new();
     private readonly object _cacheFileLock = new();
 
-    private static string CacheFilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "AppleMusicAudioSwitcher",
-        "track-cache.json");
+    private static string CacheFilePath => Path.Combine(AppSettings.AppDataDirectory, "track-cache.json");
+    private static string LegacyCacheFilePath => Path.Combine(AppSettings.LegacyAppDataDirectory, "track-cache.json");
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    public int CachedCount => _trackCache.Count;
 
     public AppleMusicUiaReader()
     {
         LoadCacheFromDisk();
     }
-
-    [GeneratedRegex(@"(\d{2})\s*-?\s*bit\s*[/,\s@|-]+\s*(\d{2,3}(?:\.\d+)?)\s*kHz", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
-    private static partial Regex FormatRegex();
-
-    [GeneratedRegex(@"(\d{2,3}(?:\.\d+)?)\s*kHz", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
-    private static partial Regex SampleRateOnlyRegex();
 
     public bool TryGetCachedFormat(TrackInfo track, out DetectedAudioFormat? format)
     {
@@ -49,10 +50,28 @@ public sealed partial class AppleMusicUiaReader
         }
     }
 
+    public bool RemoveFromCache(TrackInfo track)
+    {
+        bool removed = _trackCache.TryRemove(track.CacheKey, out _);
+        if (removed)
+            SaveCacheToDisk();
+        return removed;
+    }
+
+    public int ClearCache()
+    {
+        int count = _trackCache.Count;
+        _trackCache.Clear();
+        SaveCacheToDisk();
+        return count;
+    }
+
     private void LoadCacheFromDisk()
     {
         try
         {
+            AppSettings.MigrateLegacyFileIfNeeded(LegacyCacheFilePath, CacheFilePath);
+
             if (!File.Exists(CacheFilePath))
                 return;
 
@@ -63,9 +82,10 @@ public sealed partial class AppleMusicUiaReader
 
             foreach (var (key, value) in entries)
             {
-                if (IsValidAudioFormat(value.BitDepth, value.SampleRate))
+                if (FormatParser.IsValidAudioFormat(value.BitDepth, value.SampleRate))
                 {
-                    _trackCache[key] = new DetectedAudioFormat(value.BitDepth, value.SampleRate, "Disk Cache", true);
+                    var kind = value.SampleRate > 48000 ? AudioStreamKind.HiResLossless : AudioStreamKind.Lossless;
+                    _trackCache[key] = new DetectedAudioFormat(value.BitDepth, value.SampleRate, "Disk Cache", true, kind);
                 }
             }
         }
@@ -81,9 +101,7 @@ public sealed partial class AppleMusicUiaReader
         {
             try
             {
-                string? dir = Path.GetDirectoryName(CacheFilePath);
-                if (!string.IsNullOrEmpty(dir))
-                    Directory.CreateDirectory(dir);
+                Directory.CreateDirectory(AppSettings.AppDataDirectory);
 
                 var snapshot = new Dictionary<string, CachedFormatEntry>(_trackCache.Count);
                 foreach (var (key, val) in _trackCache)
@@ -92,7 +110,7 @@ public sealed partial class AppleMusicUiaReader
                 }
 
                 string json = JsonSerializer.Serialize(snapshot);
-                File.WriteAllText(CacheFilePath, json);
+                AppSettings.WriteAllTextAtomic(CacheFilePath, json);
             }
             catch
             {
@@ -106,28 +124,46 @@ public sealed partial class AppleMusicUiaReader
     public async Task<DetectedAudioFormat?> DetectFormatAsync(
         TrackInfo track,
         bool allowBadgeClick,
+        bool bypassCache = false,
         Action<string>? log = null,
         CancellationToken cancellationToken = default)
     {
-        if (_trackCache.TryGetValue(track.CacheKey, out var cached))
+        if (!bypassCache && _trackCache.TryGetValue(track.CacheKey, out var cached))
         {
             return cached with { Source = $"{cached.Source} (cached)" };
         }
 
-        // UI Automation calls should run on an MTA/background thread, not blocking the WinForms UI thread.
+        // UI Automation COM calls run on an MTA background thread so they never block WinForms UI.
         return await Task.Run(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            AutomationElement? root = FindAppleMusicWindow();
+            UIA.IUIAutomation automation;
+            try
+            {
+                automation = new UIA.CUIAutomation();
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"Failed to initialize UI Automation: {ex.Message}");
+                return null;
+            }
+
+            var (root, windowHandle) = FindAppleMusicWindow(automation);
             if (root is null)
             {
                 log?.Invoke("Apple Music window not found for UI Automation.");
                 return null;
             }
 
-            // Pass 1: Non-intrusive scan of visible names and tooltips/HelpText.
-            var found = ScanTreeForFormat(root, out AutomationElement? losslessButton);
+            // Pass 1: Non-intrusive cached scan scoped to the Now Playing / transport bar first.
+            var found = ScanTreeForFormat(
+                automation,
+                root,
+                restrictToTransportBar: true,
+                out UIA.IUIAutomationElement? losslessButton,
+                out DetectedAudioFormat? nonLosslessBadge);
+
             if (found is not null)
             {
                 CacheFormat(track, found);
@@ -139,16 +175,20 @@ public sealed partial class AppleMusicUiaReader
             {
                 try
                 {
-                    if (losslessButton.TryGetCurrentPattern(InvokePattern.Pattern, out object patternObj) &&
-                        patternObj is InvokePattern invokePattern)
+                    if (losslessButton.GetCurrentPattern(UIA.UIA_PatternIds.UIA_InvokePatternId) is UIA.IUIAutomationInvokePattern invokePattern)
                     {
                         invokePattern.Invoke();
-                        Thread.Sleep(220);
+                        Thread.Sleep(240);
 
-                        var flyoutFound = ScanTreeForFormat(root, out _);
+                        // Flyouts render in a popup layer, so scan the full window tree while it is open.
+                        var flyoutFound = ScanTreeForFormat(
+                            automation,
+                            root,
+                            restrictToTransportBar: false,
+                            out _,
+                            out _);
 
-                        // Dismiss flyout by invoking again (or pressing Escape if needed).
-                        try { invokePattern.Invoke(); } catch { /* ignore */ }
+                        DismissFlyout(invokePattern, windowHandle);
 
                         if (flyoutFound is not null)
                         {
@@ -164,75 +204,176 @@ public sealed partial class AppleMusicUiaReader
                 }
             }
 
+            // If no Lossless badge was present, report Dolby Atmos / AAC if detected in the transport bar.
+            if (nonLosslessBadge is not null)
+            {
+                return nonLosslessBadge;
+            }
+
             return null;
         }, cancellationToken);
     }
 
-    private static AutomationElement? FindAppleMusicWindow()
+    private static void DismissFlyout(UIA.IUIAutomationInvokePattern invokePattern, IntPtr windowHandle)
     {
-        var processes = Process.GetProcessesByName("AppleMusic");
-        foreach (var proc in processes)
+        try
         {
-            try
+            invokePattern.Invoke();
+        }
+        catch
+        {
+            // Fallback: send Escape directly to the Apple Music window without stealing focus.
+            if (windowHandle != IntPtr.Zero)
             {
-                if (proc.MainWindowHandle != IntPtr.Zero)
-                {
-                    return AutomationElement.FromHandle(proc.MainWindowHandle);
-                }
-
-                var cond = new PropertyCondition(AutomationElement.ProcessIdProperty, proc.Id);
-                var win = AutomationElement.RootElement.FindFirst(TreeScope.Children, cond);
-                if (win is not null)
-                    return win;
-            }
-            catch
-            {
-                // Process may have exited or be elevated.
+                PostMessage(windowHandle, WM_KEYDOWN, (IntPtr)VK_ESCAPE, IntPtr.Zero);
+                PostMessage(windowHandle, WM_KEYUP, (IntPtr)VK_ESCAPE, IntPtr.Zero);
             }
         }
-        return null;
     }
 
-    private static DetectedAudioFormat? ScanTreeForFormat(AutomationElement root, out AutomationElement? losslessButton)
+    private static (UIA.IUIAutomationElement? Element, IntPtr Handle) FindAppleMusicWindow(UIA.IUIAutomation automation)
+    {
+        var processes = Process.GetProcessesByName("AppleMusic");
+        try
+        {
+            foreach (var proc in processes)
+            {
+                try
+                {
+                    IntPtr hwnd = proc.MainWindowHandle;
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        var el = automation.ElementFromHandle(hwnd);
+                        if (el is not null)
+                            return (el, hwnd);
+                    }
+
+                    var cond = automation.CreatePropertyCondition(UIA.UIA_PropertyIds.UIA_ProcessIdPropertyId, proc.Id);
+                    var win = automation.GetRootElement().FindFirst(UIA.TreeScope.TreeScope_Children, cond);
+                    if (win is not null)
+                    {
+                        IntPtr nativeHwnd = IntPtr.Zero;
+                        try { nativeHwnd = win.CurrentNativeWindowHandle; } catch { /* ignore */ }
+                        return (win, nativeHwnd);
+                    }
+                }
+                catch
+                {
+                    // Process may have exited or be elevated.
+                }
+            }
+        }
+        finally
+        {
+            foreach (var proc in processes)
+            {
+                proc.Dispose();
+            }
+        }
+
+        return (null, IntPtr.Zero);
+    }
+
+    private static DetectedAudioFormat? ScanTreeForFormat(
+        UIA.IUIAutomation automation,
+        UIA.IUIAutomationElement root,
+        bool restrictToTransportBar,
+        out UIA.IUIAutomationElement? losslessButton,
+        out DetectedAudioFormat? nonLosslessBadge)
     {
         losslessButton = null;
+        nonLosslessBadge = null;
 
         try
         {
-            var condition = new OrCondition(
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Custom));
-
-            var elements = root.FindAll(TreeScope.Descendants, condition);
-            foreach (AutomationElement el in elements)
+            UIA.tagRECT rootRect = default;
+            bool hasRootRect = false;
+            try
             {
-                string? name = null;
-                string? helpText = null;
+                rootRect = root.CurrentBoundingRectangle;
+                hasRootRect = (rootRect.bottom - rootRect.top) > 0;
+            }
+            catch
+            {
+                // Continue without geometry filtering if unavailable.
+            }
+
+            var textCond = automation.CreatePropertyCondition(
+                UIA.UIA_PropertyIds.UIA_ControlTypePropertyId,
+                UIA.UIA_ControlTypeIds.UIA_TextControlTypeId);
+            var buttonCond = automation.CreatePropertyCondition(
+                UIA.UIA_PropertyIds.UIA_ControlTypePropertyId,
+                UIA.UIA_ControlTypeIds.UIA_ButtonControlTypeId);
+            var customCond = automation.CreatePropertyCondition(
+                UIA.UIA_PropertyIds.UIA_ControlTypePropertyId,
+                UIA.UIA_ControlTypeIds.UIA_CustomControlTypeId);
+
+            var condition = automation.CreateOrCondition(
+                textCond,
+                automation.CreateOrCondition(buttonCond, customCond));
+
+            // Batch-fetch properties in one cross-process COM call.
+            var cacheRequest = automation.CreateCacheRequest();
+            cacheRequest.AddProperty(UIA.UIA_PropertyIds.UIA_NamePropertyId);
+            cacheRequest.AddProperty(UIA.UIA_PropertyIds.UIA_HelpTextPropertyId);
+            cacheRequest.AddProperty(UIA.UIA_PropertyIds.UIA_ControlTypePropertyId);
+            cacheRequest.AddProperty(UIA.UIA_PropertyIds.UIA_BoundingRectanglePropertyId);
+
+            var elements = root.FindAllBuildCache(UIA.TreeScope.TreeScope_Descendants, condition, cacheRequest);
+            if (elements is null)
+                return null;
+
+            int length = elements.Length;
+            int transportBottom = rootRect.top + TransportBarHeightPx;
+
+            for (int i = 0; i < length; i++)
+            {
+                UIA.IUIAutomationElement el;
+                string? name;
+                string? helpText;
+                int controlType;
+                UIA.tagRECT rect;
 
                 try
                 {
-                    name = el.Current.Name;
-                    helpText = el.Current.HelpText;
+                    el = elements.GetElement(i);
+                    name = el.CachedName;
+                    helpText = el.CachedHelpText;
+                    controlType = el.CachedControlType;
+                    rect = el.CachedBoundingRectangle;
                 }
                 catch
                 {
                     continue;
                 }
 
-                if (TryParseFormatText(name, out var parsedFromName))
+                // When scanning non-intrusively, ignore album/playlist body text below the top player bar
+                // to prevent false positives from track titles or descriptions containing "kHz".
+                if (restrictToTransportBar && hasRootRect && rect.top > transportBottom)
+                {
+                    continue;
+                }
+
+                if (FormatParser.TryParseFormatText(name, out var parsedFromName))
                     return parsedFromName with { Source = "UIA Name" };
 
-                if (TryParseFormatText(helpText, out var parsedFromHelp))
+                if (FormatParser.TryParseFormatText(helpText, out var parsedFromHelp))
                     return parsedFromHelp with { Source = "UIA Tooltip" };
 
-                if (losslessButton is null &&
-                    !string.IsNullOrWhiteSpace(name) &&
-                    (name.Contains("Lossless", StringComparison.OrdinalIgnoreCase) ||
-                     name.Contains("Hi-Res", StringComparison.OrdinalIgnoreCase)) &&
-                    el.Current.ControlType == ControlType.Button)
+                if (controlType == UIA.UIA_ControlTypeIds.UIA_ButtonControlTypeId &&
+                    !string.IsNullOrWhiteSpace(name))
                 {
-                    losslessButton = el;
+                    if (losslessButton is null &&
+                        (name.Contains("Lossless", StringComparison.OrdinalIgnoreCase) ||
+                         name.Contains("Hi-Res", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        losslessButton = el;
+                    }
+                    else if (nonLosslessBadge is null &&
+                             FormatParser.TryParseNonLosslessBadge(name, out var badgeFormat))
+                    {
+                        nonLosslessBadge = badgeFormat;
+                    }
                 }
             }
         }
@@ -243,44 +384,4 @@ public sealed partial class AppleMusicUiaReader
 
         return null;
     }
-
-    public static bool TryParseFormatText(string? text, out DetectedAudioFormat format)
-    {
-        format = default!;
-        if (string.IsNullOrWhiteSpace(text))
-            return false;
-
-        var match = FormatRegex().Match(text);
-        if (match.Success &&
-            int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int bitDepth) &&
-            double.TryParse(match.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double kHz))
-        {
-            int sampleRate = (int)Math.Round(kHz * 1000.0);
-            if (IsValidAudioFormat(bitDepth, sampleRate))
-            {
-                format = new DetectedAudioFormat(bitDepth, sampleRate, "UIA", true);
-                return true;
-            }
-        }
-
-        var srMatch = SampleRateOnlyRegex().Match(text);
-        if (srMatch.Success &&
-            double.TryParse(srMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double kHzOnly))
-        {
-            int sampleRate = (int)Math.Round(kHzOnly * 1000.0);
-            if (IsValidSampleRate(sampleRate))
-            {
-                format = new DetectedAudioFormat(24, sampleRate, "UIA (kHz only)", true);
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsValidAudioFormat(int bitDepth, int sampleRate) =>
-        bitDepth is 16 or 24 or 32 && IsValidSampleRate(sampleRate);
-
-    private static bool IsValidSampleRate(int sampleRate) =>
-        sampleRate is 44100 or 48000 or 88200 or 96000 or 176400 or 192000 or 352800 or 384000;
 }
