@@ -43,6 +43,18 @@ No Git, no .NET runtime, and no installation required:
 | :---: | :---: |
 | ![BitSync System Tray Menu](Assets/screenshot-tray-menu.png) | ![BitSync Format Toast](Assets/screenshot-toast.png) |
 
+### 🎨 Dynamic Tray Icons
+
+When **Dynamic Tray Icon (Live kHz)** is enabled, BitSync shows the active sample rate, quality tier, and bit depth at a glance:
+
+| Icon | Format / State | Meaning |
+| :---: | :--- | :--- |
+| <img src="Assets/badge-16-44.png" width="32" height="32" alt="16-bit / 44.1 kHz" /> | **16-bit / 44.1 kHz** | Standard Lossless (`≤ 48 kHz`), **16-bit** (no bottom bar) |
+| <img src="Assets/badge-24-48.png" width="32" height="32" alt="24-bit / 48 kHz" /> | **24-bit / 48 kHz** | Standard Lossless (`≤ 48 kHz`), **24-bit / 32-bit** (underline bar) |
+| <img src="Assets/badge-24-96.png" width="32" height="32" alt="24-bit / 96 kHz" /> | **24-bit / 96 kHz** | Hi-Res Lossless (`> 48 kHz`), **24-bit / 32-bit** (gold badge + underline) |
+| <img src="Assets/badge-24-192.png" width="32" height="32" alt="24-bit / 192 kHz" /> | **24-bit / 192 kHz** | Hi-Res Lossless (`> 48 kHz`), **24-bit / 32-bit** (gold badge + underline) |
+| <img src="Assets/badge-paused.png" width="32" height="32" alt="Paused" /> | **Auto-Switch Paused** | Slate badge when **Auto-Switch Enabled** is unchecked |
+
 ---
 
 ## 💻 Requirements
