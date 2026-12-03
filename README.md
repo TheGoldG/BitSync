@@ -25,6 +25,14 @@ No Git, no .NET runtime, and no installation required:
 
 ---
 
+## Screenshots
+
+| System Tray Menu | Format Change Toast |
+| :---: | :---: |
+| ![BitSync System Tray Menu](Assets/screenshot-tray-menu.png) | ![BitSync Format Toast](Assets/screenshot-toast.png) |
+
+---
+
 ## Requirements
 
 - **Windows 10** (build 19041+) or **Windows 11**
