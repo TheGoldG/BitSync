@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using BitSync.Core;
 
 namespace BitSync.Settings;
 
@@ -13,6 +14,13 @@ public sealed class AppSettings
     public bool ShowNotifications { get; set; } = true;
     public bool AllowBadgeClick { get; set; } = true;
     public bool EnableSampleRateFallback { get; set; } = true;
+    public bool DynamicTrayIcon { get; set; } = true;
+
+    /// <summary>
+    /// Optional upper sample-rate limit in Hz (0 = No Limit). Useful for optical/SPDIF DACs
+    /// that accept 192 kHz in Windows without error but drop lock above 96 kHz.
+    /// </summary>
+    public int MaxSampleRate { get; set; } = 0;
 
     /// <summary>
     /// Optional Core Audio device ID. When null/empty, BitSync switches whichever device is
@@ -43,7 +51,9 @@ public sealed class AppSettings
             if (File.Exists(SettingsFilePath))
             {
                 string json = File.ReadAllText(SettingsFilePath);
-                return JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+                var loaded = JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+                loaded.Sanitize();
+                return loaded;
             }
         }
         catch
@@ -52,6 +62,24 @@ public sealed class AppSettings
         }
 
         return new AppSettings();
+    }
+
+    private void Sanitize()
+    {
+        if (MaxSampleRate != 0 && !FormatParser.IsValidSampleRate(MaxSampleRate))
+        {
+            MaxSampleRate = 0;
+        }
+
+        if (!FormatParser.IsValidSampleRate(IdleSampleRate))
+        {
+            IdleSampleRate = 48000;
+        }
+
+        if (IdleBitDepth is not (16 or 24 or 32))
+        {
+            IdleBitDepth = 24;
+        }
     }
 
     public void Save()

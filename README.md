@@ -43,15 +43,13 @@ No Git, no .NET runtime, and no installation required:
 ## Features
 
 - **Automatic Format Switching:** Matches your playback device's sample rate and bit depth (`16-bit / 44.1 kHz` through `24-bit / 192 kHz`) as tracks change in Apple Music.
-- **Smart Sample-Rate Fallback:** If your DAC doesn't support a track's native rate, BitSync steps down along integer multiples within the same clock family (`192 → 96 → 48 kHz`, `176.4 → 88.2 → 44.1 kHz`) to avoid non-integer resampling.
-- **USB DAC Container Handling:** Automatically falls back between `24-bit` and `32-bit` `WAVEFORMATEXTENSIBLE` containers (and standard PCM for `16-bit`) for broad USB DAC driver compatibility.
-- **DAC Hot-Plug & Output Switching:** Listens to Windows Core Audio endpoint events (`IMMNotificationClient`) so plugging in a USB DAC or switching outputs immediately updates the tray and re-applies the active track's format.
-- **Target Output Device Filter:** Switch whichever device is the Windows default, or lock BitSync to a specific DAC so Bluetooth headsets and monitor speakers are left untouched.
-- **Restore Format on Idle / Exit:** Optionally revert your device to a baseline format (e.g. `24-bit / 48 kHz`) after a 5-second pause grace period or when exiting BitSync.
-- **Manual Quick-Switch Presets:** Switch your default output directly to `44.1`–`192 kHz` from the tray menu.
-- **Fast Native COM UI Automation + Disk Cache:** Uses `UIAutomationCore` (`Interop.UIAutomationClient`) with batched `CacheRequest` queries scoped to Apple Music's transport bar and caches exact track formats to disk for instant repeat switching.
-- **Dolby Atmos & AAC Recognition:** Recognizes non-lossless badges cleanly instead of repeatedly retrying UI scans.
-- **Themed Tray UI & DPI-Aware Toast:** Adapts to Windows Dark/Light mode with a sleek two-line format + track toast popup, **Start with Windows** toggle, and an activity log window with Copy/Clear controls.
+- **Dynamic Live kHz Tray Icon:** Displays the active sample rate (`44`, `48`, `88`, `96`, `176`, `192`) directly in your system tray with distinct Hi-Res Gold, Lossless Crimson, and Paused Slate badges (or toggle back to the classic static icon).
+- **Smart Sample-Rate Fallback & Max Rate Cap:** Steps down along integer multiples within the same clock family (`192 → 96 → 48 kHz`, `176.4 → 88.2 → 44.1 kHz`) when a DAC rejects a rate, plus an optional **Max Sample-Rate Cap** (e.g. `96 kHz` for optical/SPDIF DACs that drop lock at `192 kHz`).
+- **Broad USB & 32-Bit DAC Compatibility:** Automatically negotiates `24-bit`, `32-bit` (`24-bit` valid or `32-bit` PCM), `32-bit IEEE Float`, and standard `16-bit` PCM containers across USB/XMOS/Thesycon/SPDIF drivers.
+- **One-Click Output Device Switching & Hot-Plug:** Switch your Windows default playback device directly from the BitSync tray menu, lock switching to a specific DAC, and react in real time to USB hot-plugging or external Windows Sound Settings format changes.
+- **Restore Format on Idle / Exit:** Optionally revert your device to a baseline format (e.g. `24-bit / 48 kHz`) after a 5-second pause grace period, when Apple Music closes, or when exiting BitSync.
+- **DPI-Aware Native COM UI Automation + Stale-Badge Guard:** Scans top, bottom, and MiniPlayer Apple Music layouts with per-monitor DPI scaling, verifies track transitions before caching so previous-track badges are never mis-cached, and normalizes SMTC `Artist — Album` metadata.
+- **Themed Tray UI & Stream Quality Toast:** Adapts to Windows Dark/Light mode with stream quality pills (`HI-RES`, `LOSSLESS`, `ATMOS`, `CAPPED`, `FALLBACK`), smooth slide+fade animation, hover-to-pause, portable startup path auto-healing, and one-click **Check for Updates**.
 
 ---
 
@@ -60,24 +58,29 @@ No Git, no .NET runtime, and no installation required:
 | Menu Item | Description |
 | --- | --- |
 | **Track / Device** | Live display of the active Apple Music track and current Windows output format. |
-| **Auto-Switch Enabled** | Pause or resume automatic format switching. |
-| **Switch Bit Depth (16/24-bit)** | Toggle whether bit depth changes alongside sample rate (some DACs prefer staying at 24-bit). |
+| **Auto-Switch Enabled** | Pause or resume automatic format switching (immediately re-syncs active track when re-enabled). |
+| **Switch Bit Depth (16/24-bit)** | Toggle whether bit depth changes alongside sample rate (some 24/32-bit DACs prefer fixed bit depth). |
 | **Smart Sample-Rate Fallback** | Step down by integer multiples (`192 → 96 → 48 kHz`, `176.4 → 88.2 → 44.1 kHz`) when a DAC rejects the native rate. |
 | **Inspect Lossless Badge Flyout** | Briefly invokes Apple Music's Lossless badge when `kHz` isn't exposed directly, then dismisses it without stealing focus. |
-| **Show Format Toast** | Toggle the themed on-screen format + track toast popup. |
-| **Start with Windows** | Add or remove BitSync from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. |
+| **Show Format Toast** | Toggle the themed on-screen format + stream pill + track toast popup. |
+| **Dynamic Tray Icon (Live kHz)** | Show the live sample rate (`44`–`384`) and Hi-Res/Lossless color badge directly in the system tray icon. |
+| **Start with Windows** | Add or remove BitSync from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (auto-updates path if `BitSync.exe` is moved). |
+| **Switch Output Device** | Switch the active Windows default playback endpoint directly from the tray. |
 | **Target Output Device** | Switch any active Windows default device, or lock switching to a specific DAC/endpoint. |
-| **Manual Switch** | Quick-switch the default playback device to common formats (`16/44.1` through `24/192 kHz`). |
-| **Restore Format on Idle/Exit** | Revert to a chosen baseline format (e.g. `24-bit / 48 kHz`) when paused or exiting. |
+| **Max Sample-Rate Cap** | Cap output at `192 kHz`, `96 kHz` (Optical/SPDIF safe), `48 kHz`, or leave uncapped (`No Limit`). |
+| **Manual Switch** | Quick-switch the default playback device to common formats (`16/44.1` through `24/384 kHz`). |
+| **Restore Format on Idle/Exit** | Revert to a chosen baseline format (e.g. `24-bit / 48 kHz`) when paused, when Apple Music closes, or on exit. |
 | **Re-detect Current Track** | Clears the current track's cached entry and forces a fresh UIA scan. |
 | **Clear Track Cache** | Clears all persisted track format entries. |
 | **View Activity Log** | Opens the live log window (also accessible by double-clicking the tray icon) with Copy & Clear buttons. |
+| **Check for Updates...** | Checks GitHub Releases for a newer version of `BitSync.exe`. |
 
 ---
 
 ## Troubleshooting
 
 - **Track format isn't detected:** Make sure Apple Music isn't minimized to the system tray (Windows UI Automation cannot read a hidden window's controls) and that **Inspect Lossless Badge Flyout** is enabled in the tray menu.
+- **Optical / TOSLINK DAC goes silent on 192 kHz tracks:** Set **Max Sample-Rate Cap → 96 kHz (Optical / SPDIF Safe)** so `192 kHz` tracks step down cleanly to `96 kHz` and `176.4 kHz` tracks step down to `88.2 kHz`.
 - **Wrong format cached for a track:** Click **Re-detect Current Track** in the tray menu to clear that track's cache entry and re-scan.
 - **DAC doesn't switch to 192 kHz / 176.4 kHz:** Keep **Smart Sample-Rate Fallback** enabled so BitSync automatically falls back to `96 kHz` / `88.2 kHz` or `48 kHz` / `44.1 kHz`. Check **View Activity Log** to see the exact Core Audio result.
 
@@ -127,16 +130,18 @@ BitSync/
 ├── Audio/
 │   └── CoreAudioInterop.cs       # IMMDeviceEnumerator, IMMNotificationClient, IPolicyConfig switching
 ├── Media/
-│   ├── AppleMusicWatcher.cs      # Windows SMTC session & track watcher
-│   └── AppleMusicUiaReader.cs    # Native COM UI Automation reader + disk cache
+│   ├── AppleMusicWatcher.cs      # Windows SMTC session & normalized track watcher
+│   └── AppleMusicUiaReader.cs    # DPI-aware native COM UI Automation reader + disk cache
 ├── Settings/
 │   ├── AppSettings.cs            # Atomic JSON config persistence + legacy migration
-│   └── StartupManager.cs         # HKCU Run startup toggle
+│   ├── StartupManager.cs         # HKCU Run startup toggle + portable path auto-heal
+│   └── UpdateChecker.cs          # GitHub Releases update checker
 ├── Tray/
-│   ├── TrayApplicationContext.cs # System tray menu, orchestration, log window
-│   ├── FormatToastForm.cs        # DPI-aware themed format + track toast
+│   ├── TrayApplicationContext.cs # System tray menu, device switcher, orchestration, log window
+│   ├── TrayIconGenerator.cs      # Cached live kHz Hi-Res / Lossless tray badge renderer
+│   ├── FormatToastForm.cs        # DPI-aware themed format + quality pill + track toast
 │   └── ThemeManager.cs           # Windows Dark/Light mode palette & custom menu renderer
-├── BitSync.Core/                 # Platform-independent models, FormatParser, SampleRateFallback
+├── BitSync.Core/                 # Platform-independent models, FormatParser, SampleRateFallback, VersionHelper
 ├── BitSync.Tests/                # xUnit unit tests
 └── build-exe.ps1                 # Single-file publish + Desktop shortcut script
 ```

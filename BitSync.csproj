@@ -9,6 +9,9 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>BitSync</AssemblyName>
     <RootNamespace>BitSync</RootNamespace>
+    <Version>1.1.0</Version>
+    <Product>BitSync</Product>
+    <Description>Automatic sample-rate and bit-depth switching for Apple Music on Windows</Description>
     <ApplicationIcon>Assets\BitSync.ico</ApplicationIcon>
   </PropertyGroup>
 

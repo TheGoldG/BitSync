@@ -23,17 +23,35 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
+      - name: Resolve build version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}" -match '^refs/tags/[vV]\.?(\d+\.\d+(?:\.\d+)?)(?:[-+].*)?$') {
+            $ver = $Matches[1]
+            if (($ver.Split('.')).Count -eq 2) { $ver = "$ver.0" }
+            echo "msbuild_version=$ver" >> $env:GITHUB_OUTPUT
+          } else {
+            echo "msbuild_version=" >> $env:GITHUB_OUTPUT
+          }
+
       - name: Restore dependencies
         run: dotnet restore BitSync.sln
 
       - name: Build solution
-        run: dotnet build BitSync.sln -c Release --no-restore
+        shell: pwsh
+        run: |
+          $verArg = if ("${{ steps.version.outputs.msbuild_version }}") { "-p:Version=${{ steps.version.outputs.msbuild_version }}" } else { "" }
+          dotnet build BitSync.sln -c Release --no-restore $verArg
 
       - name: Run unit tests
         run: dotnet test BitSync.Tests/BitSync.Tests.csproj -c Release --no-build --verbosity normal
 
       - name: Publish standalone BitSync.exe
-        run: dotnet publish BitSync.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o dist
+        shell: pwsh
+        run: |
+          $verArg = if ("${{ steps.version.outputs.msbuild_version }}") { "-p:Version=${{ steps.version.outputs.msbuild_version }}" } else { "" }
+          dotnet publish BitSync.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false $verArg -o dist
 
       - name: Upload BitSync.exe artifact
         uses: actions/upload-artifact@v4

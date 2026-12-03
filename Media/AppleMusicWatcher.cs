@@ -17,9 +17,11 @@ public sealed class AppleMusicWatcher : IDisposable
     private readonly object _gate = new();
 
     public event Action<TrackInfo>? TrackChanged;
+    public event Action? SessionDetached;
     public event Action<string>? StatusLog;
 
     public TrackInfo? CurrentTrack { get; private set; }
+    public string? PreviousTrackTitle { get; private set; }
 
     public async Task StartAsync()
     {
@@ -42,11 +44,14 @@ public sealed class AppleMusicWatcher : IDisposable
         var session = sessions.FirstOrDefault(s =>
             s.SourceAppUserModelId.Contains("AppleMusic", StringComparison.OrdinalIgnoreCase));
 
+        bool detachedFromActive = false;
+
         lock (_gate)
         {
             if (ReferenceEquals(_appleSession, session))
                 return;
 
+            bool hadSession = _appleSession is not null;
             if (_appleSession is not null)
             {
                 _appleSession.MediaPropertiesChanged -= OnMediaPropertiesChanged;
@@ -63,9 +68,14 @@ public sealed class AppleMusicWatcher : IDisposable
             }
             else
             {
+                _debounceCts?.Cancel();
+                _debounceCts?.Dispose();
+                _debounceCts = null;
                 _lastTrackKey = null;
                 _lastIsPlaying = false;
                 CurrentTrack = null;
+                PreviousTrackTitle = null;
+                detachedFromActive = hadSession;
                 StatusLog?.Invoke("Waiting for Apple Music media session...");
             }
         }
@@ -73,6 +83,10 @@ public sealed class AppleMusicWatcher : IDisposable
         if (session is not null)
         {
             ScheduleReadTrack(session, delayMs: 250);
+        }
+        else if (detachedFromActive)
+        {
+            SessionDetached?.Invoke();
         }
     }
 
@@ -121,7 +135,10 @@ public sealed class AppleMusicWatcher : IDisposable
         {
             session = _appleSession;
             if (session is not null)
+            {
                 _lastTrackKey = null;
+                PreviousTrackTitle = null;
+            }
         }
 
         if (session is not null)
@@ -145,16 +162,21 @@ public sealed class AppleMusicWatcher : IDisposable
         if (props is null || string.IsNullOrWhiteSpace(props.Title))
             return;
 
-        var track = new TrackInfo(
-            props.Title.Trim(),
-            props.Artist?.Trim() ?? string.Empty,
-            props.AlbumTitle?.Trim() ?? string.Empty,
+        var track = TrackInfo.FromSmtc(
+            props.Title,
+            props.Artist,
+            props.AlbumTitle,
             isPlaying);
 
         lock (_gate)
         {
             if (track.CacheKey == _lastTrackKey && track.IsPlaying == _lastIsPlaying)
                 return;
+
+            if (CurrentTrack is not null && !string.Equals(CurrentTrack.CacheKey, track.CacheKey, StringComparison.Ordinal))
+            {
+                PreviousTrackTitle = CurrentTrack.Title;
+            }
 
             _lastTrackKey = track.CacheKey;
             _lastIsPlaying = track.IsPlaying;

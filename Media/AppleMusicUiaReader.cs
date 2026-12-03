@@ -18,7 +18,8 @@ public sealed class AppleMusicUiaReader
     private const uint WM_KEYDOWN = 0x0100;
     private const uint WM_KEYUP = 0x0101;
     private const int VK_ESCAPE = 0x1B;
-    private const int TransportBarHeightPx = 150;
+    private const int BaseTransportBandPx = 165;
+    private const int BaseCompactWindowHeightPx = 380;
 
     private readonly ConcurrentDictionary<string, DetectedAudioFormat> _trackCache = new();
     private readonly object _cacheFileLock = new();
@@ -29,6 +30,9 @@ public sealed class AppleMusicUiaReader
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
     public int CachedCount => _trackCache.Count;
 
     public AppleMusicUiaReader()
@@ -38,7 +42,20 @@ public sealed class AppleMusicUiaReader
 
     public bool TryGetCachedFormat(TrackInfo track, out DetectedAudioFormat? format)
     {
-        return _trackCache.TryGetValue(track.CacheKey, out format);
+        if (_trackCache.TryGetValue(track.CacheKey, out format))
+            return true;
+
+        if (!string.IsNullOrEmpty(track.LegacyCacheKey) &&
+            _trackCache.TryRemove(track.LegacyCacheKey, out var legacyFormat))
+        {
+            _trackCache[track.CacheKey] = legacyFormat;
+            SaveCacheToDisk();
+            format = legacyFormat;
+            return true;
+        }
+
+        format = null;
+        return false;
     }
 
     public void CacheFormat(TrackInfo track, DetectedAudioFormat format)
@@ -46,6 +63,8 @@ public sealed class AppleMusicUiaReader
         if (format.IsExact)
         {
             _trackCache[track.CacheKey] = format;
+            if (!string.IsNullOrEmpty(track.LegacyCacheKey))
+                _trackCache.TryRemove(track.LegacyCacheKey, out _);
             SaveCacheToDisk();
         }
     }
@@ -53,6 +72,11 @@ public sealed class AppleMusicUiaReader
     public bool RemoveFromCache(TrackInfo track)
     {
         bool removed = _trackCache.TryRemove(track.CacheKey, out _);
+        if (!string.IsNullOrEmpty(track.LegacyCacheKey))
+        {
+            removed |= _trackCache.TryRemove(track.LegacyCacheKey, out _);
+        }
+
         if (removed)
             SaveCacheToDisk();
         return removed;
@@ -125,10 +149,11 @@ public sealed class AppleMusicUiaReader
         TrackInfo track,
         bool allowBadgeClick,
         bool bypassCache = false,
+        string? previousTrackTitle = null,
         Action<string>? log = null,
         CancellationToken cancellationToken = default)
     {
-        if (!bypassCache && _trackCache.TryGetValue(track.CacheKey, out var cached))
+        if (!bypassCache && TryGetCachedFormat(track, out var cached) && cached is not null)
         {
             return cached with { Source = $"{cached.Source} (cached)" };
         }
@@ -156,13 +181,23 @@ public sealed class AppleMusicUiaReader
                 return null;
             }
 
-            // Pass 1: Non-intrusive cached scan scoped to the Now Playing / transport bar first.
+            double dpiScale = GetWindowScaleFactor(windowHandle);
+
+            // Pass 1: Non-intrusive cached scan scoped to the Now Playing / transport bar (top, bottom, or MiniPlayer).
             var found = ScanTreeForFormat(
                 automation,
                 root,
+                dpiScale,
                 restrictToTransportBar: true,
                 out UIA.IUIAutomationElement? losslessButton,
-                out DetectedAudioFormat? nonLosslessBadge);
+                out DetectedAudioFormat? nonLosslessBadge,
+                out List<string> transportTexts);
+
+            // Guard against reading/caching the previous song's badge before Apple Music refreshes its UI.
+            if (FormatParser.IsLikelyStaleTrackUi(transportTexts, track.Title, previousTrackTitle))
+            {
+                return null;
+            }
 
             if (found is not null)
             {
@@ -184,7 +219,9 @@ public sealed class AppleMusicUiaReader
                         var flyoutFound = ScanTreeForFormat(
                             automation,
                             root,
+                            dpiScale,
                             restrictToTransportBar: false,
+                            out _,
                             out _,
                             out _);
 
@@ -212,6 +249,25 @@ public sealed class AppleMusicUiaReader
 
             return null;
         }, cancellationToken);
+    }
+
+    private static double GetWindowScaleFactor(IntPtr windowHandle)
+    {
+        if (windowHandle == IntPtr.Zero)
+            return 1.0;
+
+        try
+        {
+            uint dpi = GetDpiForWindow(windowHandle);
+            if (dpi >= 72)
+                return dpi / 96.0;
+        }
+        catch
+        {
+            // Fallback to standard 96 DPI if unavailable.
+        }
+
+        return 1.0;
     }
 
     private static void DismissFlyout(UIA.IUIAutomationInvokePattern invokePattern, IntPtr windowHandle)
@@ -277,21 +333,26 @@ public sealed class AppleMusicUiaReader
     private static DetectedAudioFormat? ScanTreeForFormat(
         UIA.IUIAutomation automation,
         UIA.IUIAutomationElement root,
+        double dpiScale,
         bool restrictToTransportBar,
         out UIA.IUIAutomationElement? losslessButton,
-        out DetectedAudioFormat? nonLosslessBadge)
+        out DetectedAudioFormat? nonLosslessBadge,
+        out List<string> transportTexts)
     {
         losslessButton = null;
         nonLosslessBadge = null;
+        transportTexts = new List<string>(16);
 
         try
         {
             UIA.tagRECT rootRect = default;
+            int windowHeight = 0;
             bool hasRootRect = false;
             try
             {
                 rootRect = root.CurrentBoundingRectangle;
-                hasRootRect = (rootRect.bottom - rootRect.top) > 0;
+                windowHeight = rootRect.bottom - rootRect.top;
+                hasRootRect = windowHeight > 0;
             }
             catch
             {
@@ -324,7 +385,13 @@ public sealed class AppleMusicUiaReader
                 return null;
 
             int length = elements.Length;
-            int transportBottom = rootRect.top + TransportBarHeightPx;
+            int scaledBandPx = (int)Math.Round(BaseTransportBandPx * dpiScale);
+            int compactThresholdPx = (int)Math.Round(BaseCompactWindowHeightPx * dpiScale);
+            bool isCompactOrMiniPlayer = hasRootRect && windowHeight <= compactThresholdPx;
+            int topBarLimit = rootRect.top + scaledBandPx;
+            int bottomBarStart = rootRect.bottom - scaledBandPx;
+
+            DetectedAudioFormat? detectedFormat = null;
 
             for (int i = 0; i < length; i++)
             {
@@ -347,18 +414,34 @@ public sealed class AppleMusicUiaReader
                     continue;
                 }
 
-                // When scanning non-intrusively, ignore album/playlist body text below the top player bar
-                // to prevent false positives from track titles or descriptions containing "kHz".
-                if (restrictToTransportBar && hasRootRect && rect.top > transportBottom)
+                // When scanning non-intrusively, accept top transport bar, bottom WinUI 3 player bar,
+                // or full compact/MiniPlayer windows while skipping central playlist/album tracklists.
+                if (restrictToTransportBar && hasRootRect && !isCompactOrMiniPlayer)
                 {
-                    continue;
+                    bool inTopBar = rect.top <= topBarLimit;
+                    bool inBottomBar = rect.bottom >= bottomBarStart || rect.top >= bottomBarStart;
+                    if (!inTopBar && !inBottomBar)
+                    {
+                        continue;
+                    }
                 }
 
-                if (FormatParser.TryParseFormatText(name, out var parsedFromName))
-                    return parsedFromName with { Source = "UIA Name" };
+                if (restrictToTransportBar && !string.IsNullOrWhiteSpace(name))
+                {
+                    transportTexts.Add(name);
+                }
 
-                if (FormatParser.TryParseFormatText(helpText, out var parsedFromHelp))
-                    return parsedFromHelp with { Source = "UIA Tooltip" };
+                if (detectedFormat is null)
+                {
+                    if (FormatParser.TryParseFormatText(name, out var parsedFromName))
+                    {
+                        detectedFormat = parsedFromName with { Source = "UIA Name" };
+                    }
+                    else if (FormatParser.TryParseFormatText(helpText, out var parsedFromHelp))
+                    {
+                        detectedFormat = parsedFromHelp with { Source = "UIA Tooltip" };
+                    }
+                }
 
                 if (controlType == UIA.UIA_ControlTypeIds.UIA_ButtonControlTypeId &&
                     !string.IsNullOrWhiteSpace(name))
@@ -376,6 +459,8 @@ public sealed class AppleMusicUiaReader
                     }
                 }
             }
+
+            return detectedFormat;
         }
         catch
         {

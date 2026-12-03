@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -18,12 +19,22 @@ public sealed class TrayApplicationContext : ApplicationContext
     private static readonly (int BitDepth, int SampleRate)[] ManualPresets =
     [
         (16, 44100),
+        (16, 48000),
         (24, 44100),
         (24, 48000),
         (24, 88200),
         (24, 96000),
         (24, 176400),
-        (24, 192000)
+        (24, 192000),
+        (24, 384000)
+    ];
+
+    private static readonly (int SampleRate, string Label)[] MaxRatePresets =
+    [
+        (0, "No Limit (DAC Native)"),
+        (192000, "192 kHz"),
+        (96000, "96 kHz (Optical / SPDIF Safe)"),
+        (48000, "48 kHz")
     ];
 
     private static readonly (int BitDepth, int SampleRate)[] IdlePresets =
@@ -36,6 +47,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private readonly NotifyIcon _trayIcon;
     private readonly Icon _appIcon;
+    private readonly TrayIconGenerator _iconGenerator = new();
     private readonly Font _menuFont;
     private readonly SynchronizationContext _uiContext;
     private readonly AppSettings _settings;
@@ -51,20 +63,29 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _fallbackItem;
     private readonly ToolStripMenuItem _allowBadgeClickItem;
     private readonly ToolStripMenuItem _notificationsItem;
+    private readonly ToolStripMenuItem _dynamicIconItem;
     private readonly ToolStripMenuItem _startupItem;
+    private readonly ToolStripMenuItem _switchDeviceMenu;
     private readonly ToolStripMenuItem _targetDeviceMenu;
+    private readonly ToolStripMenuItem _maxSampleRateMenu;
     private readonly ToolStripMenuItem _manualSwitchMenu;
     private readonly ToolStripMenuItem _idleRestoreMenu;
     private readonly ToolStripMenuItem _clearCacheItem;
+    private readonly ToolStripMenuItem _checkUpdatesItem;
 
+    private readonly List<(ToolStripMenuItem Item, int Bits, int Rate)> _manualPresetItems = new();
     private readonly List<string> _logEntries = new();
     private readonly object _detectGate = new();
+    private readonly object _refreshGate = new();
     private Form? _logForm;
     private TextBox? _logTextBox;
     private CancellationTokenSource? _detectCts;
     private CancellationTokenSource? _idleRestoreCts;
+    private CancellationTokenSource? _deviceRefreshCts;
     private string? _activeDetectTrackKey;
     private bool _lastIsDarkMode;
+    private bool _checkingForUpdates;
+    private bool _disposed;
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr hIcon);
@@ -77,6 +98,11 @@ public sealed class TrayApplicationContext : ApplicationContext
         _menuFont = new Font("Segoe UI", 9.5f);
         _lastIsDarkMode = ThemeManager.IsSystemDarkMode();
 
+        if (StartupManager.SyncExecutablePathIfEnabled(out string? startupSyncMsg) && startupSyncMsg is not null)
+        {
+            Log(startupSyncMsg);
+        }
+
         _trackMenuItem = new ToolStripMenuItem("Track: Waiting for Apple Music...") { Enabled = false };
         _deviceMenuItem = new ToolStripMenuItem("Device: Detecting...") { Enabled = false };
 
@@ -87,6 +113,8 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _settings.AutoSwitchEnabled = item.Checked;
                 _settings.Save();
                 Log($"Auto-switch {(_settings.AutoSwitchEnabled ? "enabled" : "disabled")}.");
+                RefreshDeviceDisplay();
+                ResyncActiveTrackIfNeeded();
             }
         })
         {
@@ -101,6 +129,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _settings.SwitchBitDepth = item.Checked;
                 _settings.Save();
                 Log($"Bit-depth switching {(_settings.SwitchBitDepth ? "enabled" : "disabled")}.");
+                ResyncActiveTrackIfNeeded();
             }
         })
         {
@@ -115,6 +144,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _settings.EnableSampleRateFallback = item.Checked;
                 _settings.Save();
                 Log($"Smart sample-rate fallback {(_settings.EnableSampleRateFallback ? "enabled" : "disabled")}.");
+                ResyncActiveTrackIfNeeded();
             }
         })
         {
@@ -149,6 +179,21 @@ public sealed class TrayApplicationContext : ApplicationContext
             CheckOnClick = true
         };
 
+        _dynamicIconItem = new ToolStripMenuItem("Dynamic Tray Icon (Live kHz)", null, (s, _) =>
+        {
+            if (s is ToolStripMenuItem item)
+            {
+                _settings.DynamicTrayIcon = item.Checked;
+                _settings.Save();
+                Log($"Dynamic live kHz tray icon {(_settings.DynamicTrayIcon ? "enabled" : "disabled")}.");
+                RefreshDeviceDisplay();
+            }
+        })
+        {
+            Checked = _settings.DynamicTrayIcon,
+            CheckOnClick = true
+        };
+
         _startupItem = new ToolStripMenuItem("Start with Windows", null, (s, _) =>
         {
             if (s is ToolStripMenuItem item)
@@ -165,7 +210,9 @@ public sealed class TrayApplicationContext : ApplicationContext
             CheckOnClick = true
         };
 
+        _switchDeviceMenu = new ToolStripMenuItem("Switch Output Device");
         _targetDeviceMenu = new ToolStripMenuItem("Target Output Device");
+        _maxSampleRateMenu = BuildMaxSampleRateMenu();
         _manualSwitchMenu = BuildManualSwitchMenu();
         _idleRestoreMenu = BuildIdleRestoreMenu();
 
@@ -175,6 +222,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             Log($"Cleared {cleared} cached track format{(cleared == 1 ? string.Empty : "s")}.");
             UpdateClearCacheLabel();
         });
+
+        _checkUpdatesItem = new ToolStripMenuItem("Check for Updates...", null, (_, _) => _ = CheckForUpdatesInteractiveAsync());
 
         var menu = new ContextMenuStrip
         {
@@ -193,7 +242,8 @@ public sealed class TrayApplicationContext : ApplicationContext
                 menu.Renderer = new ThemedMenuRenderer(ThemeManager.GetCurrentPalette());
             }
 
-            PopulateTargetDeviceMenu();
+            PopulateDeviceMenus();
+            UpdateManualSwitchChecks();
             UpdateClearCacheLabel();
         };
 
@@ -205,15 +255,19 @@ public sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(_fallbackItem);
         menu.Items.Add(_allowBadgeClickItem);
         menu.Items.Add(_notificationsItem);
+        menu.Items.Add(_dynamicIconItem);
         menu.Items.Add(_startupItem);
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(_switchDeviceMenu);
         menu.Items.Add(_targetDeviceMenu);
+        menu.Items.Add(_maxSampleRateMenu);
         menu.Items.Add(_manualSwitchMenu);
         menu.Items.Add(_idleRestoreMenu);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Re-detect Current Track", null, (_, _) => _ = SafeRedetectCurrentTrackAsync());
         menu.Items.Add(_clearCacheItem);
         menu.Items.Add("View Activity Log", null, (_, _) => ShowLogWindow());
+        menu.Items.Add(_checkUpdatesItem);
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
 
         _trayIcon = new NotifyIcon
@@ -228,9 +282,10 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         _watcher.StatusLog += msg => Log(msg);
         _watcher.TrackChanged += OnTrackChanged;
+        _watcher.SessionDetached += OnSessionDetached;
 
         _endpointWatcher.DefaultPlaybackDeviceChanged += OnDefaultPlaybackDeviceChanged;
-        _endpointWatcher.DevicesChanged += () => RefreshDeviceDisplay();
+        _endpointWatcher.DevicesChanged += () => ScheduleRefreshDeviceDisplay(140);
         try
         {
             _endpointWatcher.Start();
@@ -244,33 +299,82 @@ public sealed class TrayApplicationContext : ApplicationContext
         _ = StartWatcherAsync();
     }
 
+    private ToolStripMenuItem BuildMaxSampleRateMenu()
+    {
+        var menu = new ToolStripMenuItem("Max Sample-Rate Cap");
+        var items = new List<(ToolStripMenuItem Item, int Rate)>();
+
+        foreach (var (rate, label) in MaxRatePresets)
+        {
+            int capturedRate = rate;
+            var item = new ToolStripMenuItem(label)
+            {
+                Checked = _settings.MaxSampleRate == capturedRate
+            };
+            item.Click += (_, _) =>
+            {
+                _settings.MaxSampleRate = capturedRate;
+                _settings.Save();
+
+                foreach (var entry in items)
+                    entry.Item.Checked = entry.Rate == capturedRate;
+
+                string capDesc = capturedRate == 0 ? "No Limit" : $"{capturedRate / 1000.0:0.##} kHz";
+                Log($"Max sample-rate cap set to {capDesc}.");
+                ResyncActiveTrackIfNeeded();
+            };
+            items.Add((item, capturedRate));
+            menu.DropDownItems.Add(item);
+        }
+
+        return menu;
+    }
+
     private ToolStripMenuItem BuildManualSwitchMenu()
     {
         var menu = new ToolStripMenuItem("Manual Switch");
+        _manualPresetItems.Clear();
+
         foreach (var (bits, rate) in ManualPresets)
         {
             int capturedBits = bits;
             int capturedRate = rate;
             var label = $"{capturedBits}-bit / {capturedRate / 1000.0:0.##} kHz";
-            menu.DropDownItems.Add(label, null, (_, _) =>
+            var item = new ToolStripMenuItem(label);
+            item.Click += (_, _) =>
             {
                 var result = _audioManager.SetDefaultDeviceFormat(
                     capturedRate,
                     capturedBits,
                     switchBitDepth: true,
                     allowedDeviceId: null,
-                    enableSampleRateFallback: false);
+                    enableSampleRateFallback: false,
+                    maxSampleRate: 0);
 
                 Log($"[Manual] {result.Message}");
                 RefreshDeviceDisplay();
 
                 if (result.Outcome == SwitchOutcome.Switched && _settings.ShowNotifications && result.AppliedFormat is { } fmt)
                 {
-                    _uiContext.Post(_ => FormatToastForm.ShowToast(fmt.ToString(), "Manual Switch"), null);
+                    _uiContext.Post(
+                        _ => FormatToastForm.ShowToast(fmt.ToString(), result.DeviceName, "MANUAL", ToastBadgeTone.Neutral),
+                        null);
                 }
-            });
+            };
+            _manualPresetItems.Add((item, capturedBits, capturedRate));
+            menu.DropDownItems.Add(item);
         }
+
         return menu;
+    }
+
+    private void UpdateManualSwitchChecks()
+    {
+        var current = _audioManager.GetDefaultPlaybackDeviceInfo()?.CurrentFormat ?? default;
+        foreach (var (item, bits, rate) in _manualPresetItems)
+        {
+            item.Checked = current.IsValid && current.BitDepth == bits && current.SampleRate == rate;
+        }
     }
 
     private ToolStripMenuItem BuildIdleRestoreMenu()
@@ -322,10 +426,51 @@ public sealed class TrayApplicationContext : ApplicationContext
         return menu;
     }
 
-    private void PopulateTargetDeviceMenu()
+    private void PopulateDeviceMenus()
     {
+        _switchDeviceMenu.DropDownItems.Clear();
         _targetDeviceMenu.DropDownItems.Clear();
 
+        var devices = _audioManager.GetActivePlaybackDevices();
+
+        // 1. Switch Output Device submenu
+        if (devices.Count == 0)
+        {
+            _switchDeviceMenu.DropDownItems.Add(new ToolStripMenuItem("No active playback devices") { Enabled = false });
+        }
+        else
+        {
+            foreach (var dev in devices)
+            {
+                string capturedId = dev.Id;
+                string capturedName = dev.FriendlyName;
+                var switchItem = new ToolStripMenuItem($"{Truncate(dev.FriendlyName, 36)} ({dev.CurrentFormat})")
+                {
+                    Checked = dev.IsDefault
+                };
+                switchItem.Click += (_, _) =>
+                {
+                    if (_audioManager.SetDefaultPlaybackDevice(capturedId, capturedName, out string msg))
+                    {
+                        Log(msg);
+                        RefreshDeviceDisplay();
+                        if (_settings.ShowNotifications)
+                        {
+                            var info = _audioManager.GetDefaultPlaybackDeviceInfo();
+                            string fmtStr = info?.CurrentFormat.ToString() ?? "Output Switched";
+                            _uiContext.Post(_ => FormatToastForm.ShowToast(fmtStr, capturedName, "OUTPUT", ToastBadgeTone.Neutral), null);
+                        }
+                    }
+                    else
+                    {
+                        Log(msg);
+                    }
+                };
+                _switchDeviceMenu.DropDownItems.Add(switchItem);
+            }
+        }
+
+        // 2. Target Output Device filter submenu
         var anyItem = new ToolStripMenuItem("Any Default Device (Auto)")
         {
             Checked = string.IsNullOrEmpty(_settings.TargetDeviceId)
@@ -335,26 +480,27 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.TargetDeviceId = null;
             _settings.Save();
             Log("Target output device set to Any Default Device.");
+            ResyncActiveTrackIfNeeded();
         };
         _targetDeviceMenu.DropDownItems.Add(anyItem);
         _targetDeviceMenu.DropDownItems.Add(new ToolStripSeparator());
 
-        var devices = _audioManager.GetActivePlaybackDevices();
         foreach (var dev in devices)
         {
             string capturedId = dev.Id;
             string capturedName = dev.FriendlyName;
-            var item = new ToolStripMenuItem($"{Truncate(dev.FriendlyName, 36)} ({dev.CurrentFormat})")
+            var targetItem = new ToolStripMenuItem($"{Truncate(dev.FriendlyName, 36)} ({dev.CurrentFormat})")
             {
                 Checked = string.Equals(_settings.TargetDeviceId, capturedId, StringComparison.OrdinalIgnoreCase)
             };
-            item.Click += (_, _) =>
+            targetItem.Click += (_, _) =>
             {
                 _settings.TargetDeviceId = capturedId;
                 _settings.Save();
                 Log($"Target output device locked to '{capturedName}'.");
+                ResyncActiveTrackIfNeeded();
             };
-            _targetDeviceMenu.DropDownItems.Add(item);
+            _targetDeviceMenu.DropDownItems.Add(targetItem);
         }
     }
 
@@ -363,11 +509,72 @@ public sealed class TrayApplicationContext : ApplicationContext
         try
         {
             await _watcher.StartAsync();
-            Log("BitSync started.");
+            Log($"BitSync v{UpdateChecker.GetCurrentVersion().ToString(3)} started.");
         }
         catch (Exception ex)
         {
             Log($"Failed to start SMTC watcher: {ex.Message}");
+        }
+    }
+
+    private async Task CheckForUpdatesInteractiveAsync()
+    {
+        if (_checkingForUpdates)
+            return;
+
+        _checkingForUpdates = true;
+        _checkUpdatesItem.Enabled = false;
+        _checkUpdatesItem.Text = "Checking for Updates...";
+
+        try
+        {
+            var result = await UpdateChecker.CheckForUpdatesAsync();
+            Log(result.Message);
+
+            if (!result.Success)
+            {
+                MessageBox.Show(
+                    result.Message,
+                    "BitSync — Update Check",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (result.UpdateAvailable && result.LatestVersion is not null)
+            {
+                var choice = MessageBox.Show(
+                    $"A new version of BitSync is available!\n\n" +
+                    $"Latest version: v{result.LatestVersion.ToString(3)}\n" +
+                    $"Installed version: v{result.CurrentVersion.ToString(3)}\n\n" +
+                    $"Open the GitHub Release page to download BitSync.exe?",
+                    "BitSync — Update Available",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Information);
+
+                if (choice == DialogResult.Yes && !string.IsNullOrWhiteSpace(result.ReleaseUrl))
+                {
+                    Process.Start(new ProcessStartInfo(result.ReleaseUrl) { UseShellExecute = true });
+                }
+            }
+            else
+            {
+                FormatToastForm.ShowToast(
+                    $"BitSync v{result.CurrentVersion.ToString(3)}",
+                    "You are running the latest release",
+                    "LATEST",
+                    ToastBadgeTone.Lossless);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"Update check error: {ex.Message}");
+        }
+        finally
+        {
+            _checkUpdatesItem.Text = "Check for Updates...";
+            _checkUpdatesItem.Enabled = true;
+            _checkingForUpdates = false;
         }
     }
 
@@ -391,6 +598,36 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
+    private void ResyncActiveTrackIfNeeded()
+    {
+        var currentTrack = _watcher.CurrentTrack;
+        if (currentTrack is { IsPlaying: true } && _settings.AutoSwitchEnabled)
+        {
+            lock (_detectGate)
+            {
+                _activeDetectTrackKey = null;
+            }
+            StartTrackDetection(currentTrack, bypassCache: false);
+        }
+    }
+
+    private void OnSessionDetached()
+    {
+        lock (_detectGate)
+        {
+            CancelAndDispose(ref _detectCts);
+            _activeDetectTrackKey = null;
+        }
+
+        UpdateTrackMenu("Track: Waiting for Apple Music...");
+        RefreshDeviceDisplay();
+
+        if (_settings.RestoreFormatOnIdle)
+        {
+            ScheduleIdleFormatRestore();
+        }
+    }
+
     private void OnDefaultPlaybackDeviceChanged(string? newDeviceId)
     {
         var info = _audioManager.GetDefaultPlaybackDeviceInfo();
@@ -400,11 +637,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         RefreshDeviceDisplay();
 
         // If a track is currently playing, re-apply its format to the newly active device.
-        var currentTrack = _watcher.CurrentTrack;
-        if (currentTrack is { IsPlaying: true } && _settings.AutoSwitchEnabled)
-        {
-            StartTrackDetection(currentTrack, bypassCache: false);
-        }
+        ResyncActiveTrackIfNeeded();
     }
 
     private void OnTrackChanged(TrackInfo track)
@@ -462,8 +695,9 @@ public sealed class TrayApplicationContext : ApplicationContext
             // If cached, switch immediately; otherwise wait briefly for Apple Music's UI badge to settle
             // so we don't accidentally read the previous track's badge on track transition.
             bool isCached = !bypassCache && _uiaReader.TryGetCachedFormat(track, out _);
-            int[] retryDelaysMs = isCached ? [0] : [350, 700, 1200, 2000];
+            int[] retryDelaysMs = isCached ? [0] : [350, 650, 1100, 1800];
             DetectedAudioFormat? detected = null;
+            string? prevTitle = _watcher.PreviousTrackTitle;
 
             foreach (int delayMs in retryDelaysMs)
             {
@@ -474,6 +708,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                     track,
                     _settings.AllowBadgeClick,
                     bypassCache,
+                    prevTitle,
                     msg => Log(msg),
                     token);
 
@@ -496,7 +731,8 @@ public sealed class TrayApplicationContext : ApplicationContext
                 detected.BitDepth,
                 _settings.SwitchBitDepth,
                 _settings.TargetDeviceId,
-                _settings.EnableSampleRateFallback);
+                _settings.EnableSampleRateFallback,
+                _settings.MaxSampleRate);
 
             Log(result.Message);
             RefreshDeviceDisplay();
@@ -505,7 +741,10 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _settings.ShowNotifications &&
                 result.AppliedFormat is { } applied)
             {
-                _uiContext.Post(_ => FormatToastForm.ShowToast(applied.ToString(), track.DisplayName), null);
+                var (badgeText, badgeTone) = ResolveToastBadge(detected, result);
+                _uiContext.Post(
+                    _ => FormatToastForm.ShowToast(applied.ToString(), track.DisplayName, badgeText, badgeTone),
+                    null);
             }
         }
         catch (OperationCanceledException)
@@ -523,6 +762,24 @@ public sealed class TrayApplicationContext : ApplicationContext
                     _activeDetectTrackKey = null;
             }
         }
+    }
+
+    private static (string BadgeText, ToastBadgeTone Tone) ResolveToastBadge(DetectedAudioFormat detected, SwitchResult result)
+    {
+        if (result.WasFallback)
+            return ("FALLBACK", ToastBadgeTone.Warning);
+
+        if (result.WasCapped)
+            return ("CAPPED", ToastBadgeTone.Warning);
+
+        return detected.Kind switch
+        {
+            AudioStreamKind.HiResLossless => ("HI-RES", ToastBadgeTone.HiRes),
+            AudioStreamKind.Lossless => ("LOSSLESS", ToastBadgeTone.Lossless),
+            AudioStreamKind.DolbyAtmos => ("ATMOS", ToastBadgeTone.Atmos),
+            AudioStreamKind.StandardLossy => ("AAC", ToastBadgeTone.Neutral),
+            _ => (detected.BadgeLabel, ToastBadgeTone.Neutral)
+        };
     }
 
     private void ScheduleIdleFormatRestore()
@@ -560,13 +817,41 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.IdleBitDepth,
             switchBitDepth: true,
             allowedDeviceId: _settings.TargetDeviceId,
-            enableSampleRateFallback: _settings.EnableSampleRateFallback);
+            enableSampleRateFallback: _settings.EnableSampleRateFallback,
+            maxSampleRate: _settings.MaxSampleRate);
 
         if (result.Outcome == SwitchOutcome.Switched)
         {
             Log($"[{reason} Restore] {result.Message}");
             RefreshDeviceDisplay();
         }
+    }
+
+    private void ScheduleRefreshDeviceDisplay(int delayMs)
+    {
+        CancellationToken token;
+        lock (_refreshGate)
+        {
+            CancelAndDispose(ref _deviceRefreshCts);
+            _deviceRefreshCts = new CancellationTokenSource();
+            token = _deviceRefreshCts.Token;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMs, token);
+                RefreshDeviceDisplay();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch
+            {
+                // Ignore background refresh errors.
+            }
+        }, token);
     }
 
     private static void CancelAndDispose(ref CancellationTokenSource? cts)
@@ -586,27 +871,54 @@ public sealed class TrayApplicationContext : ApplicationContext
             ? "Device: None"
             : $"Device: {Truncate(info.FriendlyName, 28)} ({info.CurrentFormat})";
 
-        string tooltipText = info is null
-            ? "BitSync — No device"
-            : $"BitSync: {info.CurrentFormat}";
+        var track = _watcher.CurrentTrack;
+        string tooltipText;
+        if (info is null)
+        {
+            tooltipText = "BitSync — No playback device";
+        }
+        else if (track is { IsPlaying: true })
+        {
+            tooltipText = $"BitSync: {info.CurrentFormat} — {track.DisplayName}";
+        }
+        else
+        {
+            tooltipText = $"BitSync: {info.CurrentFormat} ({info.FriendlyName})";
+        }
+
+        bool useDynamic = _settings.DynamicTrayIcon && info is { CurrentFormat.IsValid: true };
+        bool autoEnabled = _settings.AutoSwitchEnabled;
+        AudioFormat fmt = info?.CurrentFormat ?? default;
 
         _uiContext.Post(_ =>
         {
+            if (_disposed)
+                return;
+
             _deviceMenuItem.Text = deviceText;
             _trayIcon.Text = Truncate(tooltipText, 63);
+            _trayIcon.Icon = useDynamic ? _iconGenerator.GetIcon(fmt, autoEnabled) : _appIcon;
         }, null);
     }
 
     private void UpdateTrackMenu(string text)
     {
-        _uiContext.Post(_ => _trackMenuItem.Text = text, null);
+        _uiContext.Post(_ =>
+        {
+            if (!_disposed)
+                _trackMenuItem.Text = text;
+        }, null);
     }
 
     private string FormatClearCacheLabel() => $"Clear Track Cache ({_uiaReader.CachedCount})";
 
     private void UpdateClearCacheLabel()
     {
-        _uiContext.Post(_ => _clearCacheItem.Text = FormatClearCacheLabel(), null);
+        _uiContext.Post(_ =>
+        {
+            if (!_disposed)
+                _clearCacheItem.Text = FormatClearCacheLabel();
+        }, null);
     }
 
     private void Log(string message)
@@ -694,7 +1006,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         _logForm = new Form
         {
-            Text = "BitSync — Activity Log",
+            Text = $"BitSync v{UpdateChecker.GetCurrentVersion().ToString(3)} — Activity Log",
             Size = new Size(760, 460),
             StartPosition = FormStartPosition.CenterScreen,
             BackColor = palette.Surface,
@@ -718,10 +1030,17 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     protected override void ExitThreadCore()
     {
+        _disposed = true;
+
         lock (_detectGate)
         {
             CancelAndDispose(ref _detectCts);
             CancelAndDispose(ref _idleRestoreCts);
+        }
+
+        lock (_refreshGate)
+        {
+            CancelAndDispose(ref _deviceRefreshCts);
         }
 
         if (_settings.RestoreFormatOnIdle)
@@ -732,7 +1051,9 @@ public sealed class TrayApplicationContext : ApplicationContext
         _endpointWatcher.Dispose();
         _watcher.Dispose();
         _trayIcon.Visible = false;
+        _trayIcon.Icon = _appIcon;
         _trayIcon.Dispose();
+        _iconGenerator.Dispose();
         _menuFont.Dispose();
         _appIcon.Dispose();
         base.ExitThreadCore();
