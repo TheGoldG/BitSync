@@ -33,7 +33,7 @@ jobs:
         run: dotnet test BitSync.Tests/BitSync.Tests.csproj -c Release --no-build --verbosity normal
 
       - name: Publish standalone BitSync.exe
-        run: dotnet publish BitSync.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o dist
+        run: dotnet publish BitSync.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o dist
 
       - name: Upload BitSync.exe artifact
         uses: actions/upload-artifact@v4

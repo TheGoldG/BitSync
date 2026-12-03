@@ -138,10 +138,6 @@ public sealed class ThemedMenuRenderer : ToolStripProfessionalRenderer
             _palette.Surface,
             LinearGradientMode.Vertical);
         g.FillRectangle(bgBrush, e.AffectedBounds);
-
-        // Subtle glass specular sheen along the top edge
-        using var sheenPen = new Pen(_palette.SpecularHighlight, 1f);
-        g.DrawLine(sheenPen, 1, 1, e.AffectedBounds.Width - 2, 1);
     }
 
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
