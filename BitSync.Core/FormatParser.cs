@@ -19,17 +19,21 @@ public static partial class FormatParser
             return false;
 
         var match = FormatRegex().Match(text);
-        if (match.Success &&
-            int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int bitDepth) &&
-            double.TryParse(match.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double kHz))
+        if (match.Success)
         {
-            int sampleRate = (int)Math.Round(kHz * 1000.0);
-            if (IsValidAudioFormat(bitDepth, sampleRate))
+            if (int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int bitDepth) &&
+                double.TryParse(match.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double kHz))
             {
-                var kind = sampleRate > 48000 ? AudioStreamKind.HiResLossless : AudioStreamKind.Lossless;
-                format = new DetectedAudioFormat(bitDepth, sampleRate, "UIA", IsExact: true, Kind: kind);
-                return true;
+                int sampleRate = (int)Math.Round(kHz * 1000.0);
+                if (IsValidAudioFormat(bitDepth, sampleRate))
+                {
+                    var kind = sampleRate > 48000 ? AudioStreamKind.HiResLossless : AudioStreamKind.Lossless;
+                    format = new DetectedAudioFormat(bitDepth, sampleRate, "UIA", IsExact: true, Kind: kind);
+                    return true;
+                }
             }
+
+            return false;
         }
 
         var srMatch = SampleRateOnlyRegex().Match(text);
