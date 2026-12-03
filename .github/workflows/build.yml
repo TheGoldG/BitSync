@@ -1,0 +1,49 @@
+name: Build & Test
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore dependencies
+        run: dotnet restore BitSync.sln
+
+      - name: Build solution
+        run: dotnet build BitSync.sln -c Release --no-restore
+
+      - name: Run unit tests
+        run: dotnet test BitSync.Tests/BitSync.Tests.csproj -c Release --no-build --verbosity normal
+
+      - name: Publish standalone BitSync.exe
+        run: dotnet publish BitSync.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o dist
+
+      - name: Upload BitSync.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BitSync-win-x64
+          path: dist/BitSync.exe
+
+      - name: Create GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/BitSync.exe
+          generate_release_notes: true
