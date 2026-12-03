@@ -1,11 +1,21 @@
+<div align="center">
+
+<img src="Assets/logo.png" alt="BitSync Logo" width="128" height="128" />
+
 # BitSync
 
-[![Latest Release](https://img.shields.io/github/v/release/TheGoldG/BitSync?label=Download&color=2ea44f)](https://github.com/TheGoldG/BitSync/releases/latest)
-[![Build & Test](https://github.com/TheGoldG/BitSync/actions/workflows/build.yml/badge.svg)](https://github.com/TheGoldG/BitSync/actions/workflows/build.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#requirements)
-
 **Automatic sample-rate and bit-depth switching for Apple Music on Windows.**
+
+[![Latest Release](https://img.shields.io/github/v/release/TheGoldG/BitSync?style=for-the-badge&label=Download&color=2ea44f)](https://github.com/TheGoldG/BitSync/releases/latest)
+[![Build & Test](https://img.shields.io/github/actions/workflow/status/TheGoldG/BitSync/build.yml?style=for-the-badge&label=Build%20%26%20Test)](https://github.com/TheGoldG/BitSync/actions/workflows/build.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
+[![Platform: Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#requirements)
+
+[Download](#-download--quick-start) · [Screenshots](#-screenshots) · [Features](#-features) · [Tray Menu](#-tray-menu-reference) · [Troubleshooting](#-troubleshooting)
+
+</div>
+
+---
 
 Apple Music for Windows streams Lossless and Hi-Res Lossless audio (up to `24-bit / 192 kHz`), but plays through Windows Shared Mode instead of WASAPI Exclusive Mode—meaning Windows resamples everything to your playback device's fixed format unless you manually change it in Sound Settings for every track.
 
@@ -13,19 +23,21 @@ Apple Music for Windows streams Lossless and Hi-Res Lossless audio (up to `24-bi
 
 ---
 
-## Download & Quick Start
+## 🚀 Download & Quick Start
 
 No Git, no .NET runtime, and no installation required:
 
 1. Download **`BitSync.exe`** from the **[Latest Release](https://github.com/TheGoldG/BitSync/releases/latest)**.
 2. Double-click `BitSync.exe` to launch it in your Windows system tray.
-   - *Note: Because `BitSync.exe` is an unsigned open-source app, Windows SmartScreen may show a warning on first launch—click **More info → Run anyway**.*
 3. Open **Apple Music** with **Lossless / Hi-Res Lossless** enabled (*Settings → Playback*) and play a track.
 4. *(Optional)* Right-click the BitSync tray icon and enable **Start with Windows** so it launches automatically when you sign in.
 
+> [!NOTE]
+> Because `BitSync.exe` is an unsigned open-source app, Windows SmartScreen may show a warning on first launch—click **More info → Run anyway**.
+
 ---
 
-## Screenshots
+## 📸 Screenshots
 
 | System Tray Menu | Format Change Toast |
 | :---: | :---: |
@@ -33,17 +45,17 @@ No Git, no .NET runtime, and no installation required:
 
 ---
 
-## Requirements
+## 💻 Requirements
 
 - **Windows 10** (build 19041+) or **Windows 11**
 - **Apple Music for Windows** (Microsoft Store) with **Lossless / Hi-Res Lossless** enabled in *Settings → Playback*
 
 ---
 
-## Features
+## ✨ Features
 
 - **Automatic Format Switching:** Matches your playback device's sample rate and bit depth (`16-bit / 44.1 kHz` through `24-bit / 192 kHz`) as tracks change in Apple Music.
-- **Dynamic Live kHz Tray Icon:** Displays the active sample rate (`44`, `48`, `88`, `96`, `176`, `192`) directly in your system tray with distinct Hi-Res Gold, Lossless Crimson, and Paused Slate badges (or toggle back to the classic static icon).
+- **Dynamic Live kHz Tray Icon:** Displays the active sample rate (`44`, `48`, `88`, `96`, `176`, `192`) directly in your system tray with distinct Hi-Res Gold, Lossless Crimson, and Paused Slate badges (or toggle back to the classic Liquid Glass icon).
 - **Smart Sample-Rate Fallback & Max Rate Cap:** Steps down along integer multiples within the same clock family (`192 → 96 → 48 kHz`, `176.4 → 88.2 → 44.1 kHz`) when a DAC rejects a rate, plus an optional **Max Sample-Rate Cap** (e.g. `96 kHz` for optical/SPDIF DACs that drop lock at `192 kHz`).
 - **Broad USB & 32-Bit DAC Compatibility:** Automatically negotiates `24-bit`, `32-bit` (`24-bit` valid or `32-bit` PCM), `32-bit IEEE Float`, and standard `16-bit` PCM containers across USB/XMOS/Thesycon/SPDIF drivers.
 - **One-Click Output Device Switching & Hot-Plug:** Switch your Windows default playback device directly from the BitSync tray menu, lock switching to a specific DAC, and react in real time to USB hot-plugging or external Windows Sound Settings format changes.
@@ -53,7 +65,7 @@ No Git, no .NET runtime, and no installation required:
 
 ---
 
-## Tray Menu Reference
+## 🎛️ Tray Menu Reference
 
 | Menu Item | Description |
 | --- | --- |
@@ -77,16 +89,18 @@ No Git, no .NET runtime, and no installation required:
 
 ---
 
-## Troubleshooting
+## 🔧 Troubleshooting
+
+> [!TIP]
+> **Optical / TOSLINK DAC goes silent on `192 kHz` tracks?** Set **Max Sample-Rate Cap → 96 kHz (Optical / SPDIF Safe)** so `192 kHz` tracks step down cleanly to `96 kHz` and `176.4 kHz` tracks step down to `88.2 kHz`.
 
 - **Track format isn't detected:** Make sure Apple Music isn't minimized to the system tray (Windows UI Automation cannot read a hidden window's controls) and that **Inspect Lossless Badge Flyout** is enabled in the tray menu.
-- **Optical / TOSLINK DAC goes silent on 192 kHz tracks:** Set **Max Sample-Rate Cap → 96 kHz (Optical / SPDIF Safe)** so `192 kHz` tracks step down cleanly to `96 kHz` and `176.4 kHz` tracks step down to `88.2 kHz`.
 - **Wrong format cached for a track:** Click **Re-detect Current Track** in the tray menu to clear that track's cache entry and re-scan.
-- **DAC doesn't switch to 192 kHz / 176.4 kHz:** Keep **Smart Sample-Rate Fallback** enabled so BitSync automatically falls back to `96 kHz` / `88.2 kHz` or `48 kHz` / `44.1 kHz`. Check **View Activity Log** to see the exact Core Audio result.
+- **DAC doesn't switch to `192 kHz` / `176.4 kHz`:** Keep **Smart Sample-Rate Fallback** enabled so BitSync automatically falls back to `96 kHz` / `88.2 kHz` or `48 kHz` / `44.1 kHz`. Check **View Activity Log** to see the exact Core Audio result.
 
 ---
 
-## Configuration & Cache Files
+## 📁 Configuration & Cache Files
 
 Settings and cached track formats are stored atomically in:
 
@@ -98,7 +112,7 @@ Settings and cached track formats are stored atomically in:
 ---
 
 <details>
-<summary><strong>For Developers: Building from Source & Project Structure</strong></summary>
+<summary><strong>🛠️ For Developers: Building from Source & Project Structure</strong></summary>
 
 ### Prerequisites
 - [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) on Windows 10/11
@@ -127,6 +141,11 @@ BitSync/
 ├── BitSync.sln                   # Solution file
 ├── BitSync.csproj                # Windows tray app (WinForms + Interop.UIAutomationClient)
 ├── Program.cs                    # Single-instance entry point
+├── Assets/
+│   ├── BitSync.ico               # Unified Liquid Glass app & tray icon
+│   ├── logo.png                  # High-res logo for README
+│   ├── screenshot-tray-menu.png  # System tray menu screenshot
+│   └── screenshot-toast.png      # Format change toast screenshot
 ├── Audio/
 │   └── CoreAudioInterop.cs       # IMMDeviceEnumerator, IMMNotificationClient, IPolicyConfig switching
 ├── Media/
@@ -150,6 +169,6 @@ BitSync/
 
 ---
 
-## License
+## 📄 License
 
 Released under the [MIT License](LICENSE).
