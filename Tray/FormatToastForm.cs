@@ -132,11 +132,6 @@ public sealed class FormatToastForm : Form
             g.FillRectangle(bgBrush, ClientRectangle);
         }
 
-        using (var sheenPen = new Pen(_palette.SpecularHighlight, 1f))
-        {
-            g.DrawLine(sheenPen, 1, 1, Width - 2, 1);
-        }
-
         using (var borderPen = new Pen(_palette.Border, 1f))
         {
             g.DrawRectangle(borderPen, 0, 0, Width - 1, Height - 1);
