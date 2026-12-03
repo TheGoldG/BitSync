@@ -40,6 +40,20 @@ public sealed class SampleRateFallbackTests
         Assert.Equal([192000], chain);
     }
 
+    [Fact]
+    public void GetFallbackChain_With96kHzCap_PreservesClockFamilies()
+    {
+        Assert.Equal([96000, 48000], SampleRateFallback.GetFallbackChain(192000, enableFallback: true, maxSampleRate: 96000));
+        Assert.Equal([88200, 44100], SampleRateFallback.GetFallbackChain(176400, enableFallback: true, maxSampleRate: 96000));
+        Assert.Equal([88200], SampleRateFallback.GetFallbackChain(176400, enableFallback: false, maxSampleRate: 96000));
+    }
+
+    [Fact]
+    public void GetFallbackChain_WhenCapBelowFamilyBase_EnforcesCap()
+    {
+        Assert.Equal([44100], SampleRateFallback.GetFallbackChain(96000, enableFallback: true, maxSampleRate: 44100));
+    }
+
     [Theory]
     [InlineData(44100)]
     [InlineData(48000)]
