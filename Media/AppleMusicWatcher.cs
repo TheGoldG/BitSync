@@ -2,15 +2,10 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using BitSync.Core;
 using Windows.Media.Control;
 
-namespace AppleMusicAudioSwitcher.Media;
-
-public sealed record TrackInfo(string Title, string Artist, string Album, bool IsPlaying)
-{
-    public string CacheKey => $"{Artist}\u001f{Album}\u001f{Title}";
-    public string DisplayName => string.IsNullOrWhiteSpace(Artist) ? Title : $"{Artist} — {Title}";
-}
+namespace BitSync.Media;
 
 public sealed class AppleMusicWatcher : IDisposable
 {
@@ -68,6 +63,9 @@ public sealed class AppleMusicWatcher : IDisposable
             }
             else
             {
+                _lastTrackKey = null;
+                _lastIsPlaying = false;
+                CurrentTrack = null;
                 StatusLog?.Invoke("Waiting for Apple Music media session...");
             }
         }
@@ -122,11 +120,12 @@ public sealed class AppleMusicWatcher : IDisposable
         lock (_gate)
         {
             session = _appleSession;
+            if (session is not null)
+                _lastTrackKey = null;
         }
 
         if (session is not null)
         {
-            _lastTrackKey = null;
             await ReadAndEmitAsync(session, CancellationToken.None);
         }
         else
@@ -171,6 +170,7 @@ public sealed class AppleMusicWatcher : IDisposable
         {
             _debounceCts?.Cancel();
             _debounceCts?.Dispose();
+            _debounceCts = null;
             if (_appleSession is not null)
             {
                 _appleSession.MediaPropertiesChanged -= OnMediaPropertiesChanged;

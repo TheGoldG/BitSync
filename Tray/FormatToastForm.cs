@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Windows.Forms;
 
-namespace AppleMusicAudioSwitcher.Tray;
+namespace BitSync.Tray;
 
 public sealed class FormatToastForm : Form
 {
@@ -16,13 +16,15 @@ public sealed class FormatToastForm : Form
 
     private readonly ThemePalette _palette;
     private readonly string _formatText;
+    private readonly string? _subtitleText;
     private readonly System.Windows.Forms.Timer _animTimer;
     private int _phase; // 0 = fade in, 1 = hold, 2 = fade out
     private int _holdTicks;
 
-    private FormatToastForm(string formatText, ThemePalette palette)
+    private FormatToastForm(string formatText, string? subtitleText, ThemePalette palette)
     {
         _formatText = formatText;
+        _subtitleText = string.IsNullOrWhiteSpace(subtitleText) ? null : subtitleText;
         _palette = palette;
 
         FormBorderStyle = FormBorderStyle.None;
@@ -30,12 +32,18 @@ public sealed class FormatToastForm : Form
         ShowInTaskbar = false;
         TopMost = true;
         DoubleBuffered = true;
-        Size = new Size(192, 44);
         BackColor = palette.SurfaceElevated;
         Opacity = 0.0;
 
+        float scale = DeviceDpi / 96f;
+        int width = (int)Math.Round((_subtitleText is not null ? 248 : 196) * scale);
+        int height = (int)Math.Round((_subtitleText is not null ? 58 : 44) * scale);
+        int margin = (int)Math.Round(16 * scale);
+
+        Size = new Size(width, height);
+
         var workArea = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
-        Location = new Point(workArea.Right - Width - 16, workArea.Bottom - Height - 16);
+        Location = new Point(workArea.Right - Width - margin, workArea.Bottom - Height - margin);
 
         Click += (_, _) => CloseToast();
 
@@ -55,7 +63,7 @@ public sealed class FormatToastForm : Form
         }
     }
 
-    public static void ShowToast(string formatText, string _)
+    public static void ShowToast(string formatText, string? subtitleText = null)
     {
         if (_activeToast is not null && !_activeToast.IsDisposed)
         {
@@ -63,7 +71,7 @@ public sealed class FormatToastForm : Form
         }
 
         var palette = ThemeManager.GetCurrentPalette();
-        var toast = new FormatToastForm(formatText, palette);
+        var toast = new FormatToastForm(formatText, subtitleText, palette);
         _activeToast = toast;
         toast.Show();
         ThemeManager.ApplyRoundedCorners(toast.Handle);
@@ -134,15 +142,35 @@ public sealed class FormatToastForm : Form
             g.DrawRectangle(borderPen, 0, 0, Width - 1, Height - 1);
         }
 
+        float scale = DeviceDpi / 96f;
+        int padX = (int)Math.Round(12 * scale);
+
         using var titleFont = new Font("Segoe UI Semibold", 10.5f, FontStyle.Bold);
         using var primaryBrush = new SolidBrush(_palette.TextPrimary);
         using var sf = new StringFormat
         {
             Alignment = StringAlignment.Center,
             LineAlignment = StringAlignment.Center,
-            FormatFlags = StringFormatFlags.NoWrap
+            FormatFlags = StringFormatFlags.NoWrap,
+            Trimming = StringTrimming.EllipsisCharacter
         };
 
-        g.DrawString(_formatText, titleFont, primaryBrush, ClientRectangle, sf);
+        if (_subtitleText is null)
+        {
+            var rect = new Rectangle(padX, 0, Width - (padX * 2), Height);
+            g.DrawString(_formatText, titleFont, primaryBrush, rect, sf);
+        }
+        else
+        {
+            int titleHeight = (int)Math.Round(Height * 0.54f);
+            var titleRect = new Rectangle(padX, (int)Math.Round(3 * scale), Width - (padX * 2), titleHeight);
+            var subtitleRect = new Rectangle(padX, titleHeight - (int)Math.Round(2 * scale), Width - (padX * 2), Height - titleHeight);
+
+            g.DrawString(_formatText, titleFont, primaryBrush, titleRect, sf);
+
+            using var subFont = new Font("Segoe UI", 8.5f, FontStyle.Regular);
+            using var secondaryBrush = new SolidBrush(_palette.TextSecondary);
+            g.DrawString(_subtitleText, subFont, secondaryBrush, subtitleRect, sf);
+        }
     }
 }
